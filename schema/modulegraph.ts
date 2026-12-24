@@ -222,6 +222,8 @@ export interface Example {
    * more than one place and each call has its own entry.
    */
   calledBy?: string;
+  /** The step of `calledBy` that made this call (a step id), when that scope calls the operation more than once. */
+  atStep?: string;
 }
 
 export interface DiffLine {

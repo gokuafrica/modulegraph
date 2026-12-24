@@ -20,9 +20,14 @@ are in the diagram file.
 ## Steps
 
 1. **Read the diagram file,** so you know what the reviewer already sees: the summaries, the steps, `request`,
-   `tables`, the examples. Do not repeat any of it.
+   `tables`, the examples. Do not describe any of it again.
+   - A **problem** is different. A function's `summary` or a step's text is cut on its box and only seen by who opens
+     that box, so a problem that one of them mentions, or that the steps or examples show, still gets its own note.
 2. **Read the whole diff:** `git -C R diff B H --stat`, then the diff of every changed file that is not a test. Read
    the tests only to see which of the new behaviour they cover.
+   - The `summary` at the top of the file is shown above your notes. Check each sentence of it against the diff. If
+     the code contradicts one, correct that sentence, and say so in your reply. It is the only thing besides `notes`
+     you may change.
 3. **Check what the change needs elsewhere,** with `git -C R grep` and `git -C R ls-tree -r --name-only H`: other
    callers or readers of what changed, a migration for a new column, a config value or documentation that goes with
    it. Say only what you looked for and found, or did not find.
@@ -67,9 +72,10 @@ are in the diagram file.
   a reviewer must not miss and drop the rest.
 - When you are not sure it is a problem, say what you saw and what to check; do not call it a bug.
 
-Not notes: style, naming and formatting; praise; what the summary or the diagram already says; general advice ("add
+Not notes: style, naming and formatting; praise; a description of what the summary or the diagram already
+shows (a problem is not a description: see step 1); general advice ("add
 more tests", "consider logging"); guesses about code you did not read.
 
-Change nothing else in the diagram file. Never change anything in the repo.
+Change nothing else in the diagram file (the top `summary` only as step 2 says). Never change anything in the repo.
 
 Reply with the notes as you wrote them: answers first, then concerns.

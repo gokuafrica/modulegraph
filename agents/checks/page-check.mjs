@@ -8,6 +8,8 @@
  *   options: --widths 1700,1150   window widths to try      --port 5189   the port to ask for (the next free one
  *                                                                          is used when it is taken)
  *            --quick              one width, and no selecting of boxes (the views still all open)
+ *            --only views,text    only these parts (views, text, use, server), so that the parts can run side by
+ *                                 side, each started with its own --port. Without it: all of them
  *
  * For each review it serves the page and checks:
  *   1. every view opens: each traced entry point and each function that has steps, now and before, on every
@@ -26,10 +28,15 @@
  *      function's code change as a box; and no box stands in for a wrapper function that the change itself
  *      added or modified;
  *   7. the list of changes starts with the changes that no other change reaches, and every change that has no
- *      chip then can be reached by following the calls down from one that has; opened, it lists every change;
+ *      chip then can be reached by following the calls down from one that has; a click on a chip takes no other
+ *      chip away; opened, it lists every change;
  *   5. after drilling into a box and pressing Back, the flow is where the reviewer left it, not back at its top;
  *   6. on the demo only (it would delete a real review): two servers started at the same moment for the same port
  *      end up on two ports, and the done button stops the server and deletes the review's files.
+ *
+ *   8. the summary of the change is shown when the review opens;
+ *   9. a double-click opens the box it was made on, in a flow and in the references view;
+ *  10. on the demo only: a function that another one calls twice shows the values of each call on its own box.
  *
  * Uses the installed Edge or Chrome (playwright-core, no download); skips when there is none (in CI: fails). Works the same on
  * Windows, macOS and Linux. Exit code 1 when a check fails.
@@ -47,8 +54,14 @@ const tool = resolve(here, '../..');
 const mga = join(tool, 'agents/mga.mjs');
 const { values: opts, positionals: ids } = parseArgs({
   allowPositionals: true,
-  options: { widths: { type: 'string' }, port: { type: 'string' }, quick: { type: 'boolean' } },
+  options: { widths: { type: 'string' }, port: { type: 'string' }, quick: { type: 'boolean' }, only: { type: 'string' } },
 });
+const PARTS = ['views', 'text', 'use', 'server'];
+const parts = opts.only ? opts.only.split(',') : PARTS;
+if (parts.some((p) => !PARTS.includes(p))) {
+  console.error(`--only takes ${PARTS.join(', ')}`);
+  process.exit(1);
+}
 const PORT = Number(opts.port ?? 5189);
 const widths = opts.quick ? [1700] : (opts.widths ?? '1700,1150').split(',').map(Number);
 /** Where the review is served: the address its server printed, since the port asked for may be taken. */
@@ -362,7 +375,10 @@ async function checkViews(browser, views) {
   let count = 0;
   const look = async (label, v) => {
     await page.waitForTimeout(500);
-    const r = await page.evaluate(drawn);
+    let r = await page.evaluate(drawn);
+    // The page measures its boxes once they are drawn and corrects their heights, which takes longer on a busy
+    // machine. A box that stays too tall is the problem, not one that is about to be corrected.
+    for (let i = 0; i < 6 && r.tall.length; i++) { await page.waitForTimeout(500); r = await page.evaluate(drawn); }
     count++;
     // Drawn before a stop means: the arrows lead from the removed step to that stop.
     const early = (v.after ?? []).filter(([gone, stop]) => r.ids.includes(gone) && r.ids.includes(stop) && leadsTo(r.arrows, gone, stop));
@@ -475,6 +491,8 @@ async function checkZoom(browser, views) {
   const page = await openPage(browser, { width: 1700, height: 1100 });
   await open(page, view.hash);
   const zoom = () => page.locator('.react-flow__viewport').evaluate((el) => el.style.transform);
+  // Until the page has fitted the picture: twice the same, a second apart.
+  for (let i = 0, last; i < 6 && (await zoom()) !== last; i++) { last = await zoom(); await page.waitForTimeout(1000); }
   await page.locator('.react-flow__controls-zoomin').click(); await page.waitForTimeout(400);
   await page.locator('.react-flow__controls-zoomin').click(); await page.waitForTimeout(600);
   const set = await zoom();
@@ -496,6 +514,79 @@ async function checkZoom(browser, views) {
   else ok('the zoom stays put when a box is selected, the selection is cleared, or the list of changes is opened');
 }
 
+/** What the change does, in the diagram file's words, is on the page when it opens. */
+async function checkSummary(browser, g, id) {
+  if (!g.source.intent) return;
+  const page = await openPage(browser, { width: 1700, height: 1000 });
+  await open(page, `g=${id}`);
+  const shown = await page.locator('.notes-summary .note-text').allTextContents();
+  await page.close();
+  if (shown.join('') !== g.source.intent) fail('the summary of the change is not shown when the review opens');
+  else ok('the summary of the change is shown when the review opens');
+}
+
+/** Two clicks as a person makes them, on the place where the box was at the first one. */
+async function doubleClick(page, box, gap) {
+  const b = await box.boundingBox();
+  if (!b) throw new Error('the box to double-click is not on the page');
+  await page.mouse.move(b.x + b.width / 2, b.y + 8);
+  await page.mouse.down({ clickCount: 1 }); await page.mouse.up({ clickCount: 1 });
+  await page.waitForTimeout(gap);
+  await page.mouse.down({ clickCount: 2 }); await page.mouse.up({ clickCount: 2 });
+  await page.waitForTimeout(1200);
+}
+
+/**
+ * A double-click opens a function's box in a flow and an entry point's box in the references view, with the side
+ * panel closed before it: the first click opens that panel, which can move the picture under the second.
+ */
+async function checkDoubleClick(browser, views, g, id) {
+  const problems = [];
+  let tried = 0;
+  const attempt = async (what, hash, selector, want) => {
+    for (const gap of [40, 200]) {
+      const page = await openPage(browser, { width: 1700, height: 1000 });
+      await open(page, hash);
+      await doubleClick(page, page.locator(selector).first(), gap);
+      const at = new URLSearchParams((await page.evaluate(() => location.hash)).slice(1));
+      await page.close();
+      tried++;
+      if (at.get('v') !== 'flow' || at.get('t')?.split('|').at(-1) !== want) problems.push(`${what} (${gap} ms between the clicks) left the page at ${at.get('v')} ${at.get('t') ?? at.get('op')}`);
+    }
+  };
+  const flow = views.find((v) => v.flow && !v.before && v.trail.length === 1);
+  const step = flow && g.scopes[flow.trail[0]].steps.find((s) => s.kind === 'call' && g.scopes[s.target]?.steps.length > 1);
+  if (step) await attempt(`a double-click on ${step.target} in a flow`, flow.hash, `.react-flow__node[data-id="${step.id}"]`, step.target);
+  const root = g.review.changes.find((c) => !c.handler)?.root;
+  const caller = Object.keys(g.entryPoints).find((e) => g.scopes[e]?.steps.some((s) => s.target === root));
+  if (root && caller) await attempt(`a double-click on ${caller} in the references view`, new URLSearchParams({ g: id, v: 'impact', op: root, d: '1' }).toString(), `.react-flow__node[data-id="${caller}"]`, caller);
+  if (problems.length) fail(problems.join('; '));
+  else if (tried) ok('a double-click opens the box it was made on');
+}
+
+/**
+ * The demo's bundle places two orders through the same function. Each of the two boxes shows the values of its own
+ * call, the second one opened shows them too, and below it, where nobody wrote them, the page says so.
+ */
+async function checkRepeatedCall(browser, id) {
+  const page = await openPage(browser, { width: 1700, height: 1000 });
+  const problems = [];
+  const text = (nodeId) => page.locator(`.react-flow__node[data-id="${nodeId}"]`).textContent();
+  await open(page, new URLSearchParams({ g: id, v: 'flow', t: 'api:POST /bundles' }).toString());
+  if (!/BOOK"/.test(await text('s1'))) problems.push('the first call does not show its own values');
+  if (!/BOOKMARK/.test(await text('s2'))) problems.push('the second call does not show its own values');
+  await page.locator('.react-flow__node[data-id="s2"]').getByText('drill in').click({ timeout: 4000 });
+  await page.waitForTimeout(1200);
+  if (!/BOOKMARK/.test(await text('__entry'))) problems.push('the second call, opened, does not show its own values');
+  if (!/values of this repeated call are not written/.test(await text('s1'))) problems.push('a call below the second one shows values that belong to the first');
+  // The same view from its link, as after a reload or when the link is shared.
+  await page.reload(); await page.waitForTimeout(2000);
+  if (!/BOOKMARK/.test(await text('__entry'))) problems.push('the second call, opened from its link, does not show its own values');
+  await page.close();
+  if (problems.length) fail(`a function called twice: ${problems.join('; ')}`);
+  else ok('a function called twice shows the values of each call on its own box');
+}
+
 /** The list of changes: what it starts with, and what it lists when opened. */
 async function checkChanges(browser, g, id) {
   const all = g.review.changes.map((c) => c.root);
@@ -507,6 +598,14 @@ async function checkChanges(browser, g, id) {
   const problems = [];
   const closed = (await toggle.count()) && (await toggle.textContent()).trim().startsWith('▸');
   const first = await chips();
+  if (closed && (await toggle.getAttribute('data-closed')) === 'top') {
+    // The review opens on one of these changes, so that a click on another one takes no chip away.
+    for (const root of first) {
+      await page.locator(`.change-chip[data-root=${JSON.stringify(root)}]`).click(); await page.waitForTimeout(400);
+      const now = await chips();
+      if (now.join('|') !== first.join('|')) { problems.push(`a click on ${root} changes the list from ${first.length} to ${now.length} chips`); break; }
+    }
+  }
   if (closed) { await toggle.click(); await page.waitForTimeout(300); }
   const opened = await chips();
   if (opened.join('|') !== all.join('|')) problems.push(`opened, the list shows ${opened.length} of the ${all.length} changes`);
@@ -580,16 +679,21 @@ try {
     try {
       const built = run(['build', '--diagram', join(home, 'reviews', `${id}.diagram.json`), '--name', id], env);
       ok(built.trim().split('\n')[0]);
-      if (demo) await checkTwoServers(id, env);
+      if (demo && parts.includes('server')) await checkTwoServers(id, env);
       ({ child, at: base } = await serve(id, env));
       const graph = JSON.parse(readFileSync(join(home, 'reviews', `${id}.json`), 'utf8'));
       const views = viewsOf(graph, id);
-      await checkViews(browser, views);
-      await checkText(browser, views);
-      await checkZoom(browser, views);
-      await checkBack(browser, views, graph);
-      await checkChanges(browser, graph, id);
-      if (demo) await checkDone(browser, id, home, child);
+      if (parts.includes('views')) await checkViews(browser, views);
+      if (parts.includes('text')) await checkText(browser, views);
+      if (parts.includes('use')) {
+        await checkZoom(browser, views);
+        await checkBack(browser, views, graph);
+        await checkChanges(browser, graph, id);
+        await checkSummary(browser, graph, id);
+        await checkDoubleClick(browser, views, graph, id);
+        if (demo) await checkRepeatedCall(browser, id);
+      }
+      if (demo && parts.includes('server')) await checkDone(browser, id, home, child);
     } catch (err) {
       fail(String(err.stderr || err.message || err).trim().split('\n').slice(-3).join(' '));
     } finally {

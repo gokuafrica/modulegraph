@@ -118,7 +118,7 @@ function ExampleCalls({ g, examples }: { g: ModuleGraph; examples?: Example[] })
         return (
           <div key={i} className={`example-block blackbox ${on ? 'on' : ''}`} onClick={() => setCase(on ? caseId! : ids[0])} title={names.join('\n')}>
             <div className="bb-head">
-              call {i + 1}{labels[i] && <span className="muted"> · {labels[i]}</span>}{e.calledBy && <span className="muted"> · called from {g.operations[e.calledBy] ? `${g.modules[g.operations[e.calledBy].moduleId]?.name ?? ''}.${g.operations[e.calledBy].name}` : g.entryPoints[e.calledBy]?.label ?? e.calledBy}</span>}
+              call {i + 1}{labels[i] && <span className="muted"> · {labels[i]}</span>}{e.calledBy && <span className="muted"> · called from {g.operations[e.calledBy] ? `${g.modules[g.operations[e.calledBy].moduleId]?.name ?? ''}.${g.operations[e.calledBy].name}` : g.entryPoints[e.calledBy]?.label ?? e.calledBy}{e.atStep ? `, at “${g.scopes[e.calledBy]?.steps.find((s) => s.id === e.atStep)?.label ?? e.atStep}”` : ''}</span>}
               {names.length > 0 && <div className="bb-requests">{on && caseId ? cases[caseId] : names[0]}{names.length > 1 ? <span className="muted"> and {names.length - 1} more request{names.length > 2 ? 's' : ''}</span> : null}</div>}
             </div>
             <div className="bb-side"><span className="bb-tag">in</span><ObjectTree value={e.input} flat /></div>

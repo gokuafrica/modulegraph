@@ -114,8 +114,8 @@ This section holds what cannot be read from there: what the page shows, and the 
 - **Top bar:** the change's title, the two commits (8 characters each), how many entry points are traced, a done
   button that ends the review, a light and dark switch, and, when an agent proposed a new block type, a button
   where the reviewer approves or rejects it.
-- **How it opens:** on the flow of an entry point the change adds; when it adds none, on everything that reaches
-  the first changed function.
+- **How it opens:** on the flow of an entry point the change adds; when it adds none, on the first change that no
+  other change reaches (the first chip of the changes bar whose flow is traced), as a click on its chip shows it.
 - **Changes bar:** one chip per changed function, in the order the code reaches them (each entry point followed
   from the top, added entry points first); a click shows everything that reaches it. A changed handler has a chip
   too, which opens its entry point's flow (the first traced one when several share the handler). The bar starts
@@ -152,13 +152,15 @@ This section holds what cannot be read from there: what the page shows, and the 
 - **"Not opened" boxes:** a function no agent has read says so, and a click starts an agent that reads just that
   one.
 - **Examples:** tabs on the entry box pick one. Its input and output are shown on the steps it reaches, "not
-  reached in this example" on the others, and "this example ends here" where it stops. They are labelled as
-  written by an agent.
+  reached in this example" on the others, and "this example ends here" where it stops. A function called more than
+  once shows the values of each call on that call's box; where nobody wrote them, the box says so. They are
+  labelled as written by an agent.
 - **Side panel** for the selected box: description, file and line, side effects, the example's input and output in
   full, the code, and links to its references and its code diff. A right-click menu offers the same.
 - **Code diff panel** for a changed function.
-- **Review notes panel** beside the diagram, in three groups: "You asked", "Check before approving", "Changed, but
-  not in the diagram". Each note names its place in the code and jumps to its box. It closes to a small pill.
+- **Review notes panel** beside the diagram: at the top "What this change does" (the summary), then the notes in
+  three groups: "You asked", "Check before approving", "Changed, but not in the diagram". Each note names its place
+  in the code and jumps to its box. It closes to a small pill.
 - **Layout and text:** after drawing, the page measures each box and lays the picture out again when one is taller
   than guessed. The zoom changes only when a view opens or the window is resized, never on selecting a box or when
   a panel opens. A view the reviewer comes back to (Back, Forward, a breadcrumb) opens where they left it. Text
@@ -226,7 +228,8 @@ Five agents. Each is a fresh agent with one instruction file in `agents/`:
 3. **Example agent** (`EXAMPLES.md`): writes the examples and follows each through every function that has steps:
    what goes in, what comes out, which steps run. It may correct steps its examples prove wrong.
 4. **Notes agent** (`NOTES.md`): reads the finished diagram file and the whole diff, checks what the change needs
-   elsewhere (a migration, other callers), answers what the reviewer said, and writes the review notes.
+   elsewhere (a migration, other callers), answers what the reviewer said, and writes the review notes. It checks the
+   change's summary against the diff and may correct it.
 5. **Drill-in agent** (`DRILL-IN.md`): started by a click. Reads one box and adds it to the diagram file, with its
    example entries.
 
@@ -247,7 +250,8 @@ Other pieces:
   `condition` (`"otherwise"` = else side), `within` (the checks around it, outermost first, for a check inside a
   check), `loop`, `transaction`, and `try`, `catch` or `finally` (the name of the try whose block the step sits
   in; the build rejects a try whose marks do not form whole blocks); `before` for a changed function; `examples`
-  per function with `input`, `output` or `error` (one string), `runs` (which steps run) and optional `calledBy`;
+  per function with `input`, `output` or `error` (one string), `runs` (which steps run) and optional `calledBy` and
+  `atStep` (which call the entry is for);
   `request` on an entry point (changed request rules); `tables` (changed columns); `notes`; `proposedKinds`. One
   write to two topics or tables is one step per target.
 - `agents/kinds.json`: the listed kinds of side effect and entry point, with meanings.
@@ -267,7 +271,8 @@ Other pieces:
   try is a box with its "fails" arrow; an arrow leads to every step; a removed step comes after the throws and
   returns that ran before it; the Now tab of a changed function has a mark or its code change; no changed function
   is skipped as a wrapper; the list of changes starts with those no other change reaches, leads to every other
-  one, and lists all when opened; Back after a drill-in returns to where the flow was left; on the demo, two
+  one, and lists all when opened; Back after a drill-in returns to where the flow was left; the summary is shown; a
+  double-click opens its box; on the demo, a function called twice shows each call's values, two
   servers started together take two ports and the done button removes the review; text fits at two window widths
   with boxes selected and the menus open; the zoom stays put. With no id it uses the made-up demo in
   `agents/checks/demo` (two source states as plain files, turned into a throwaway git repo with no commits, so no
@@ -306,17 +311,19 @@ node agents/mga.mjs kinds
 - `MODULEGRAPH_HOME=<folder>` in front of an `mga` command uses another reviews folder, for a run that must not
   see other reviews.
 - **Before a commit:** `npm test` (the type check, `npm run check`, and the page check, `npm run check:page`), and
-  `git status` shows only intended files. There are no other tests.
-- **The demo** the page check uses is small: two entry points, five functions, three notes, one try with a throw
+  `git status` shows only intended files. There are no other tests. `npm run check:page -- --only <parts>` runs some
+  parts of the page check, so that they can run side by side, each with its own `--port`.
+- **The demo** the page check uses is small: three entry points, six functions, three notes, one try with a throw
   its catch handles, one removed step after a throw, one changed function whose steps did not change, one new
-  function that only passes the work on, a call that moved to it, a changed handler, and one example that ends in
-  an error. It has no request rules, columns, transaction, removed function, entry points that share a handler or
-  `runsAs`; those drawings were checked on real reviews only. A case is added when a real review shows a problem
-  (section 4).
+  function that only passes the work on, a call that moved to it, a changed handler, a function called twice by
+  the same one, and one example that ends in an error. It has no request rules, columns, transaction, removed
+  function, entry points that share a handler or `runsAs`; those drawings were checked on real reviews only. A case
+  is added when a real review shows a problem (section 4).
 
 ## 8. Where it stands
 
-**Works, checked view by view on the made-up demo and on real PRs of one NestJS service:**
+**Works, checked view by view on the made-up demo and on real PRs of one NestJS service:** (macOS; what was also run
+elsewhere is said below)
 
 - A whole review from a fresh start: entry points, diagram, examples, notes (about 1 to 1.5, 2 to 4, 1 to 3 and
   2.5 minutes on Opus at medium effort; much the same at high effort).
@@ -331,20 +338,20 @@ node agents/mga.mjs kinds
 - Examples that follow their path, a third example for a third outcome, an example that ends in an error.
 - Notes; answers to what the reviewer said; a PR behind its target branch; a second run after the code changed.
 - A drill-in click.
+- **Windows:** setup, the page check, a whole review and drill-in clicks (Claude Code). The page check also passes in
+  CI on Windows, macOS and Linux.
+- **A repo that is not TypeScript:** one made-up Java Spring Boot service, on Windows. Routes, Kafka consumers, a cron,
+  an in-process event listener and an aspect were found and drawn, and the example values matched a real run of
+  the service. No real Java PR has been reviewed yet.
+- An example entry per call of a function that the same function calls twice, written by the drill-in agent.
 - Layout: after drawing, the page measures each box and lays the picture out again when one is taller than the
   layout guessed, so boxes never run into each other. Text fits: the page check is clean on every built review at
   two window widths, apart from the cuts made on purpose.
 
 **Built but not yet seen in a real run:**
 
-- **Windows and Linux.** Everything above was run on macOS. `mga.mjs`, `fill.mjs` and the page check were written
-  to work on Windows too (opening the browser, starting the click-agent when it is a `.cmd` file, forward-slash
-  paths in text an agent reads, Windows line endings), but none of it has been run there, and the page check has
-  never run in CI. The code was read once for Windows problems and what that found was fixed, apart from two
-  things nobody could check: the page computes a box's height from characters per line and ships no font, so
-  with another system's font text may wrap differently and the page check may fail; and the click-started
-  agent's permission rules are written for Claude Code's Bash tool, not its PowerShell tool. The first thing to
-  do on Windows: `npm run setup`, then `npm run check:page`.
+- **A review on Linux.** Only setup's build and the page check have run there, in CI. On Windows, the click-started
+  agent's permission rules are written for Claude Code's Bash tool, not its PowerShell tool.
 - **The skill given a branch or a repo name, or remarks for the notes agent.** It has only been given a PR link.
 - **The example agent correcting a step.** It has found nothing to correct since it was allowed to.
 - **One example entry per caller.** Checked on a hand-made copy only; no agent has written one.
@@ -353,7 +360,6 @@ node agents/mga.mjs kinds
   a try with a catch, a transaction inside a try, checks three deep and an `else if` chain; the other shapes are
   only in a hand-made review.
 - A `changed` or `removed` column, a `changed` request rule, and a change the notes agent has nothing to say about.
-- **A repo that is not TypeScript.**
 
 **Known weak spots, not fixed:**
 
@@ -372,6 +378,8 @@ node agents/mga.mjs kinds
   or writes, and changed wiring (a module file, a new database connection), are left to the notes.
 - The request-check box and a column list make a view taller, so its other boxes are drawn smaller.
 - The notes panel covers the right edge of a wide diagram until it is closed.
+- Below a later call of a function called more than once, the functions it calls show no example values: they are
+  written for the first call only.
 - A pure function that runs while its caller's transaction is open is drawn inside the transaction box.
 - Things that vary between runs on the same change: how far the diagram agent reads beyond the path, the kind of a
   scheduled command (`job` or `cron`), whether a metric is a call to the metrics service or a `metric` effect,
@@ -389,9 +397,7 @@ node agents/mga.mjs kinds
 
 ## 9. Next steps
 
-1. **Run it on Windows** (`npm run setup`, `npm run check:page`) and fix what that shows, CI included.
-2. **Keep running real reviews through the skill** and fix what they show.
-3. **Later, when the maintainer says so:** try a repo that is not TypeScript.
+1. **Keep running real reviews through the skill** and fix what they show, on real PRs that are not TypeScript too.
 
 Not agreed, only raised: examples for the Before side.
 

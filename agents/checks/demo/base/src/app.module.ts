@@ -4,6 +4,7 @@ import { EventEmitterModule } from '@nestjs/event-emitter';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { FraudClient } from './fraud/fraud.client.ts';
 import { Order } from './orders/order.entity.ts';
+import { BundlesController } from './orders/bundles.controller.ts';
 import { OrderRetryConsumer, OrdersController } from './orders/orders.controller.ts';
 import { OrdersService } from './orders/orders.service.ts';
 
@@ -14,7 +15,7 @@ import { OrdersService } from './orders/orders.service.ts';
     HttpModule,
     EventEmitterModule.forRoot(),
   ],
-  controllers: [OrdersController, OrderRetryConsumer],
+  controllers: [OrdersController, OrderRetryConsumer, BundlesController],
   providers: [OrdersService, FraudClient],
 })
 export class AppModule {}

@@ -9,6 +9,8 @@ export interface MenuTarget {
   y: number;
   /** Operations the node stands for (one, or several when a module node lists them). */
   opIds?: string[];
+  /** The step of the flow on screen the node is drawn for. */
+  stepId?: string;
   entryId?: string;
   resourceId?: string;
   /** What "Details" opens in the inspector. */
@@ -60,7 +62,7 @@ export function NodeMenu({ g, at, onClose, onDetails }: { g: ModuleGraph; at: Me
   }
   if (ops.length === 1) {
     const op = g.operations[ops[0]];
-    if ((g.scopes[op.id]?.steps.length ?? 0) > 0 || op.change !== 'unchanged') items.push({ label: 'Drill in', hint: 'double-click', run: run(() => actions.drill(op.id)) });
+    if ((g.scopes[op.id]?.steps.length ?? 0) > 0 || op.change !== 'unchanged') items.push({ label: 'Drill in', hint: 'double-click', run: run(() => actions.drill(op.id, at.stepId)) });
     if (op.changes?.length) items.push({ label: 'Open diff', run: run(() => actions.showDiff(op.id)) });
   }
   if (at.entryId) {

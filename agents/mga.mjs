@@ -15,7 +15,7 @@ import { homedir } from 'node:os';
 import { delimiter, dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { fill, kindsPath, problems, readKinds, repoPath, writeKinds } from './fill.mjs';
+import { fill, kindsPath, problems, readKinds, repoPath, unwrittenCalls, writeKinds } from './fill.mjs';
 
 const tool = dirname(dirname(fileURLToPath(import.meta.url)));
 const home = resolve(process.env.MODULEGRAPH_HOME ?? join(homedir(), '.modulegraph'));
@@ -201,6 +201,8 @@ if (cmd === 'build') {
     const read = f.filter((x) => Array.isArray(x.steps)).length;
     console.log(`review ${id}: ${e.length} entry point(s), ${e.filter((x) => x.analysis === 'full').length} traced; ${f.length} function(s) listed (handlers included), ${read} read, ${f.length - read} not opened`);
     console.log(`diagram file: ${fwd(diagramPath(id))}\nshow it: node "${fwd(join(tool, 'agents/mga.mjs'))}" serve ${id} --open`);
+    const again = unwrittenCalls(d);
+    if (again.length) console.log(`example values not written for a repeated call (${again.length}); the page says so on those boxes (FORMAT.md, "atStep"):\n${again.map((w) => `  - ${w}`).join('\n')}`);
     const waiting = (d.proposedKinds ?? []).filter((p) => pendingKinds().some((x) => x.name === p.name));
     if (waiting.length) console.log(`proposed block types waiting for the user's decision: ${waiting.map((p) => p.name).join(', ')}`);
   }

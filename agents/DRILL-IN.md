@@ -23,7 +23,8 @@ Never change anything in the repo.
 4. If the file has `examples` at the top: for each example that reaches this function, add an entry under the
    function's `examples`: what it is called with, what it returns and which of its steps run, with the same values
    its caller passes (`FORMAT.md`, "Examples"). An example reaches this function when a caller's entry for that
-   example lists, in its `runs`, the step that calls it.
+   example lists, in its `runs`, the step that calls it. When a caller calls it at two steps that both run, write an
+   entry for each, with `calledBy` and `atStep`.
 5. If the function's own code differs between base and head (`git diff B H -- path`), set `change` and write
    `before` from the base code.
 

@@ -3,7 +3,7 @@
  "base": "<filled in by page-check.mjs>",
  "head": "<filled in by page-check.mjs>",
  "title": "Gift-card orders skip the fraud check",
- "summary": "Placing an order now runs the fraud check only when the product is not a gift card. Gift-card orders are saved without a fraud check. Placing an order no longer emits the `order.fraud-check` event. The fraud check request now also carries the product. The order-retry consumer now places orders through a new `placeAgain`, which only calls `place`. Both the HTTP order route and the order-retry Kafka consumer place orders through this code.",
+ "summary": "Placing an order now runs the fraud check only when the product is not a gift card. Gift-card orders are saved without a fraud check. Placing an order no longer emits the `order.fraud-check` event. The fraud check request now also carries the product. The order-retry consumer now places orders through a new `placeAgain`, which only calls `place`. The order route, the bundle route and the order-retry Kafka consumer all place orders through this code.",
  "examples": [
   {
    "id": "gift-card",
@@ -29,6 +29,11 @@
    "id": "retry-no-amount",
    "label": "Retried order with an amount of 0",
    "entryPoint": "topic order-retry"
+  },
+  {
+   "id": "bundle",
+   "label": "Bundle of a book of €30 and a bookmark",
+   "entryPoint": "POST /bundles"
   }
  ],
  "entryPoints": [
@@ -52,6 +57,18 @@
    "line": 23,
    "reaches": [
     "OrdersService.placeAgain",
+    "OrdersService.place",
+    "FraudClient.check"
+   ],
+   "traced": true
+  },
+  {
+   "kind": "api",
+   "label": "POST /bundles",
+   "handler": "BundlesController.create",
+   "file": "src/orders/bundles.controller.ts",
+   "line": 10,
+   "reaches": [
     "OrdersService.place",
     "FraudClient.check"
    ],
@@ -236,6 +253,56 @@
     ]
    }
   },
+  "BundlesController.create": {
+   "file": "src/orders/bundles.controller.ts",
+   "line": 11,
+   "endLine": 15,
+   "summary": "Places two orders: the book from the request body, and a bookmark for the same customer.",
+   "examples": [
+    {
+     "example": "bundle",
+     "input": {
+      "dto": {
+       "customerId": "c-6",
+       "product": "BOOK",
+       "amount": 30
+      }
+     },
+     "output": [
+      {
+       "id": "5a7c9e1b-3d4f-4a6b-9c8e-7f1a3b5d9e02",
+       "customerId": "c-6",
+       "product": "BOOK",
+       "amount": 30
+      },
+      {
+       "id": "a2b4c6d8-0e1f-4b3a-8d5c-6e7f9a1b3c4d",
+       "customerId": "c-6",
+       "product": "BOOKMARK",
+       "amount": 2
+      }
+     ],
+     "runs": [
+      1,
+      2
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "kind": "call",
+     "target": "OrdersService.place",
+     "label": "place the order for the book",
+     "line": 12
+    },
+    {
+     "kind": "call",
+     "target": "OrdersService.place",
+     "label": "place the order for the bookmark",
+     "line": 13
+    }
+   ]
+  },
   "OrdersService.place": {
    "file": "src/orders/orders.service.ts",
    "line": 15,
@@ -315,6 +382,50 @@
       "customerId": "c-4",
       "product": "BOOK",
       "amount": 15
+     },
+     "runs": [
+      2,
+      3
+     ]
+    },
+    {
+     "example": "bundle",
+     "calledBy": "BundlesController.create",
+     "atStep": 1,
+     "input": {
+      "dto": {
+       "customerId": "c-6",
+       "product": "BOOK",
+       "amount": 30
+      }
+     },
+     "output": {
+      "id": "5a7c9e1b-3d4f-4a6b-9c8e-7f1a3b5d9e02",
+      "customerId": "c-6",
+      "product": "BOOK",
+      "amount": 30
+     },
+     "runs": [
+      2,
+      3
+     ]
+    },
+    {
+     "example": "bundle",
+     "calledBy": "BundlesController.create",
+     "atStep": 2,
+     "input": {
+      "dto": {
+       "customerId": "c-6",
+       "product": "BOOKMARK",
+       "amount": 2
+      }
+     },
+     "output": {
+      "id": "a2b4c6d8-0e1f-4b3a-8d5c-6e7f9a1b3c4d",
+      "customerId": "c-6",
+      "product": "BOOKMARK",
+      "amount": 2
      },
      "runs": [
       2,
@@ -464,6 +575,16 @@
        "customerId": "c-4",
        "product": "BOOK",
        "amount": 15
+      }
+     }
+    },
+    {
+     "example": "bundle",
+     "input": {
+      "dto": {
+       "customerId": "c-6",
+       "product": "BOOK",
+       "amount": 30
       }
      }
     }

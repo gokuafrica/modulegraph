@@ -10,7 +10,7 @@ the file says is what is drawn.
   "base": "main",                         // revision before the change (branch or commit)
   "head": "gift-cards-skip-fraud-check",  // revision after the change
   "title": "Gift-card orders skip the fraud check",
-  "summary": "Two or three plain sentences: what the change does.",
+  "summary": "Two or three plain sentences: what the change does.",   // shown on the page, above the notes
 
   // Only for a change no entry point reaches (infra, config, CI, docs, dependency versions, code nothing calls yet).
   // Give the reason and leave everything below out.
@@ -379,7 +379,19 @@ has a third outcome that the first two do not show. They are written by the exam
   instance. A function nobody read gets none.
 - A function that one example calls **from more than one function** gets one entry per calling function, each
   with `calledBy`: the id of the function that makes the call. The values and `runs` are those of that call (the
-  same helper may take a different path each time). Called twice from the same function: one entry, the first call.
+  same helper may take a different path each time).
+- A function that one example calls **more than once from the same function** gets one entry per step that calls it
+  and runs, each with `calledBy` and `atStep`: the place of that step in the calling function's `steps`. A receipt
+  mailed to the buyer at step 2 and to the shop at step 5 is two entries of `Mailer.send`:
+
+  ```jsonc
+  { "example": "paid", "calledBy": "ReceiptService.sendAll", "atStep": 2, "input": { "to": "buyer@example.com" } },
+  { "example": "paid", "calledBy": "ReceiptService.sendAll", "atStep": 5, "input": { "to": "shop@example.com" } }
+  ```
+
+  Only one level down: the functions that `Mailer.send` calls itself get one entry, for the first of the calls.
+  The page says "values of this repeated call are not written" on a later call that has no entry of its own. A step
+  that loops is one step: one entry, for the first item.
 
 ## Kinds, and proposing a new one
 

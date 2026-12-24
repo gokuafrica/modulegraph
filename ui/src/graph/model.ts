@@ -190,8 +190,9 @@ export function usesOf(g: ModuleGraph, opId: string, before = false): { opId: st
  * shows the operation doing the work, with the wrapper named. Wrappers across modules stay: they are module boundaries.
  * So does a wrapper the change added or modified: it is part of what is being reviewed.
  */
-function skipWrappers(g: ModuleGraph, target: string): { target: string; through: string[] } {
+function skipWrappers(g: ModuleGraph, target: string): { target: string; through: string[]; last?: string } {
   const through: string[] = [];
+  let last: string | undefined;
   let cur = target;
   for (;;) {
     const steps = g.scopes[cur]?.steps ?? [];
@@ -201,9 +202,10 @@ function skipWrappers(g: ModuleGraph, target: string): { target: string; through
     if (g.operations[next]?.moduleId !== g.operations[cur]?.moduleId) break;
     if ((g.operations[cur]?.change ?? 'unchanged') !== 'unchanged') break;
     through.push(opTitle(g, cur));
+    last = cur;
     cur = next;
   }
-  return { target: cur, through };
+  return { target: cur, through, last };
 }
 
 function entryNode(entry: EntryPoint, id = `entry:${entry.id}`, extra: Record<string, unknown> = {}): VNode {
@@ -227,17 +229,64 @@ export interface FlowOptions {
   before?: boolean;
   /** Where the trail being shown starts (an entry point, usually): decides how a throw is worded. */
   root?: string;
-  /** The scope the one being shown was opened from (the step before it in the trail). */
-  caller?: string;
+  /** The scopes from where the reviewer started down to the one being shown. */
+  trail?: string[];
+  /** Per scope of the trail: the step of the scope before it that it was opened from, when that matters (`calledAgain`). */
+  via?: string[];
+}
+
+/** A step of a scope that calls a function (as the code does: before wrappers are skipped). */
+type CallStep = Step & { through?: string; called?: string; lastWrapper?: string };
+
+/** The step runs in this example. An entry that does not say which steps run: all of them. */
+function runsIn(entries: Example[] | undefined, caseId: string, stepId: string): boolean {
+  const reached = entries?.find((e) => e.cases?.includes(caseId))?.reached;
+  return !reached || reached.includes(stepId);
+}
+
+/** The scope calls this step's function at other steps too, so an example can call it more than once. */
+export function calledAgain(g: ModuleGraph, scopeId: string, stepId: string): boolean {
+  const steps = g.scopes[scopeId]?.steps ?? [];
+  const target = steps.find((s) => s.id === stepId && s.kind === 'call')?.target;
+  return !!target && steps.filter((s) => s.kind === 'call' && s.target === target).length > 1;
+}
+
+/** In this example, the scope has called the step's function before it gets to the step. */
+function isLaterCall(steps: Step[], entries: Example[] | undefined, caseId: string, stepId: string, target: string | undefined): boolean {
+  const first = steps.find((s) => s.kind === 'call' && s.target === target && runsIn(entries, caseId, s.id));
+  return !!first && first.id !== stepId;
+}
+
+/**
+ * The examples in which the scope at the end of the trail is not the first call of its function (`here`), and those
+ * in which that already holds for a scope above it (`above`). What a function gets is written per call, but only
+ * one level down: below a later call, the values in the file are those of the first one.
+ */
+function laterCalls(g: ModuleGraph, trail: string[], via: string[] = []): { above: Set<string>; here: Set<string> } {
+  const cases = (g.source.examples?.cases ?? []).map((c) => c.id);
+  let above = new Set<string>();
+  let here = new Set<string>();
+  for (let i = 1; i < trail.length; i++) {
+    above = new Set([...above, ...here]);
+    here = new Set();
+    if (!via[i]) continue;
+    const from = trail[i - 1];
+    const steps = g.scopes[from]?.steps ?? [];
+    const target = steps.find((s) => s.id === via[i])?.target;
+    const entries = g.entryPoints[from]?.examples ?? forCaller(g.operations[from]?.examples, trail[i - 2], via[i - 1]);
+    for (const c of cases) if (isLaterCall(steps, entries, c, via[i], target)) here.add(c);
+  }
+  return { above, here };
 }
 
 /**
  * One entry per example. An example that calls a function from several places has an entry per calling scope
- * (`calledBy`): the one for the call from `caller` wins, then one that names no caller.
+ * (`calledBy`), and one per step (`atStep`) when that scope calls it more than once: the one for this very call
+ * wins, then one for a call from `caller`, then one that names no caller.
  */
-function forCaller(list: Example[] | undefined, caller: string | undefined): Example[] | undefined {
+function forCaller(list: Example[] | undefined, caller: string | undefined, step?: string): Example[] | undefined {
   if (!list?.some((e) => e.calledBy)) return list;
-  const rank = (e: Example) => (e.calledBy === caller ? 0 : e.calledBy ? 2 : 1);
+  const rank = (e: Example) => (e.calledBy === caller ? (!step || !e.atStep ? 1 : e.atStep === step ? 0 : 4) : e.calledBy ? 3 : 2);
   const out: Example[] = [];
   const at = new Map<string, number>();
   for (const e of list) {
@@ -277,8 +326,8 @@ export function flowModel(g: ModuleGraph, scopeId: string, opts: FlowOptions): M
         ...raw,
         steps: raw.steps.map((s) => {
           if (s.kind !== 'call' || !s.target) return s;
-          const { target, through } = skipWrappers(g, s.target);
-          return through.length ? { ...s, target, through: through.join(' › ') } : s;
+          const { target, through, last } = skipWrappers(g, s.target);
+          return through.length ? { ...s, target, through: through.join(' › '), called: s.target, lastWrapper: last } : s;
         }),
       }
     : raw;
@@ -305,7 +354,14 @@ export function flowModel(g: ModuleGraph, scopeId: string, opts: FlowOptions): M
   const noExamples = before && !(owner && owner.change === 'unchanged' && !owner.containsChanges);
   // An entry point shows what its own handler gets and returns, when the review says; else the one function it hands to.
   const own = rootEntry?.examples?.length ? rootEntry.examples : undefined;
-  const examples = noExamples ? undefined : own ?? forCaller(here(contractOp?.examples), opts.caller);
+  // Opened from a step that is not the first call of this function in an example: only the entry written for that
+  // very call says what it got. Without one, the example is left out here, never shown with the first call's values.
+  const trail = opts.trail ?? [scopeId];
+  const at = opts.via?.[trail.length - 1] || undefined;
+  const later = laterCalls(g, trail, opts.via);
+  const isWritten = (e: Example) => (e.cases ?? []).every((c) => !later.above.has(c) && (!later.here.has(c) || (e.calledBy === trail.at(-2) && e.atStep === at)));
+  const examples = noExamples ? undefined : own ?? forCaller(here(contractOp?.examples), trail.at(-2), at)?.filter(isWritten);
+  const unwritten = noExamples || own ? [] : [...new Set([...later.above, ...later.here])].filter((c) => contractOp?.examples?.some((e) => e.cases?.includes(c)) && !examples?.some((e) => e.cases?.includes(c)));
   const exampleParams = !examples?.length ? [] : own ? Object.keys(own[0].input) : contractOp ? contractOp.params.map((p) => p.name) : [];
   // The description is of the new code: the before view of a changed function doesn't repeat it.
   const inputSummary = before && !untouched(innerOp) ? undefined : innerOp?.summary;
@@ -318,8 +374,8 @@ export function flowModel(g: ModuleGraph, scopeId: string, opts: FlowOptions): M
       id: '__entry',
       type: 'entry',
       width: 260,
-      height: 50 + (inputSummary ? noteLines(inputSummary, 3) * 14 + 6 : 0) + (exampleParams.length ? 38 + exampleParams.length * 16 : 0),
-      data: { summary: inputSummary, kind: 'input', label: `${opTitle(g, chain.at(-1)!)}(…)`, change: 'unchanged', examples, exampleParams },
+      height: 50 + (inputSummary ? noteLines(inputSummary, 3) * 14 + 6 : 0) + (unwritten.length ? 34 : 0) + (exampleParams.length ? 38 + exampleParams.length * 16 : 0),
+      data: { summary: inputSummary, kind: 'input', label: `${opTitle(g, chain.at(-1)!)}(…)`, change: 'unchanged', examples, exampleParams, unwrittenIn: unwritten },
     });
   }
 
@@ -721,12 +777,34 @@ export function flowModel(g: ModuleGraph, scopeId: string, opts: FlowOptions): M
     height: 36 + (examples?.length ? 24 + Math.min(exampleKeys, 9) * 16 : 0),
     data: {
       examples,
+      unwrittenIn: unwritten,
       label: rootEntry ? exitLabel[rootEntry.kind] : 'returns',
     },
   });
 
-  // A function the example calls from several places: each step shows the entry for the call made from here.
-  for (const n of nodes) if (n.type === 'module' && Array.isArray(n.data.examples)) n.data = { ...n.data, examples: forCaller(n.data.examples as Example[], scopeId) };
+  // A function the example calls from several places: each step shows the entry for the call made from here. For a
+  // call whose values nobody wrote, the box says that (`unwrittenIn`).
+  const calls = new Map((scope.steps as CallStep[]).filter((s) => s.kind === 'call').map((s) => [s.id, s]));
+  for (const n of nodes) {
+    if (n.type !== 'module' || !Array.isArray(n.data.examples)) continue;
+    const step = calls.get(n.id);
+    const called = step?.called ?? step?.target;
+    const all = n.data.examples as Example[];
+    const first = forCaller(all, step?.lastWrapper ?? scopeId, step?.lastWrapper ? undefined : n.id) ?? [];
+    // Behind a skipped wrapper, the entry for this call is the wrapper's own: it passes on what it gets.
+    const exact = (step?.lastWrapper ? g.operations[called!]?.examples ?? [] : all).filter((e) => e.calledBy === scopeId && e.atStep === n.id);
+    const unwrittenIn: string[] = [];
+    const shown = new Set<Example>();
+    for (const c of (g.source.examples?.cases ?? []).map((x) => x.id)) {
+      const has = (e: Example) => !!e.cases?.includes(c);
+      const beyond = later.above.has(c) || later.here.has(c);
+      const again = !!step && isLaterCall(raw!.steps, examples, c, n.id, called);
+      const entry = beyond ? undefined : again ? exact.find(has) : first.find(has);
+      if (entry) shown.add(entry);
+      else if ((beyond || again) && all.some(has)) unwrittenIn.push(c);
+    }
+    n.data = { ...n.data, examples: [...shown], unwrittenIn };
+  }
   // Which steps each example runs, when the examples of the function being shown say so. A step the example does
   // not reach shows no input or output for it; the stop it ends at says so; the end of the function shows its
   // output only when the example gets there.
@@ -736,7 +814,7 @@ export function flowModel(g: ModuleGraph, scopeId: string, opts: FlowOptions): M
     const reachedIn = new Map(caseIds.map((c) => [c, examples.find((e) => e.cases?.includes(c))?.reached]));
     const stepIds = new Set(scope.steps.map((s) => s.id));
     for (const n of nodes) {
-      if (stepIds.has(n.id)) n.data = { ...n.data, skippedIn: caseIds.filter((c) => !reachedIn.get(c)?.includes(n.id)) };
+      if (stepIds.has(n.id)) n.data = { ...n.data, skippedIn: caseIds.filter((c) => !unwritten.includes(c) && !reachedIn.get(c)?.includes(n.id)) };
       else if (n.type === 'stop') {
         const hitIn = caseIds.filter((c) => reachedIn.get(c)?.includes(`exit:${n.id.slice('__stop'.length)}`));
         n.data = { ...n.data, hitIn };
@@ -754,9 +832,8 @@ export function flowModel(g: ModuleGraph, scopeId: string, opts: FlowOptions): M
         const last = [...box.body].reverse().find((id) => ran(c, id));
         const node = last && stepIds.has(last) ? nodes.find((n) => n.id === last) : undefined;
         if (!node) continue;
-        // The called function's own entry for this example says whether it is the one that threw.
-        const target = stepById.get(last!)?.target;
-        const threw = !!target && !!g.operations[target]?.examples?.some((e) => e.cases?.includes(c) && e.error);
+        // The called function's own entry for this call says whether it is the one that threw.
+        const threw = !!(node.data.examples as Example[] | undefined)?.some((e) => e.cases?.includes(c) && e.error);
         const d = node.data as { failsIn?: string[]; failsHereIn?: string[] };
         if (!d.failsIn?.length) node.height += 32;
         node.data = { ...node.data, failsIn: [...(d.failsIn ?? []), c], failsHereIn: threw ? [...(d.failsHereIn ?? []), c] : d.failsHereIn };
@@ -915,6 +992,7 @@ function stepNode(g: ModuleGraph, step: Step, focusOp?: string, focusPath?: Set<
     const examples = ghost || noExamples || (before && !untouched(op)) ? undefined : op?.examples;
     const node = moduleNode(g, step.id, step.target!, { ...extra, condition: undefined, examples, ...(before && op ? { chipsOverride: chipsBefore(op), change: 'unchanged', containsChanges: false, hasDiff: false, beforeView: true } : {}) });
     node.data.condition = step.condition;
+    node.data.stepId = step.id;
     node.height += head + (examples?.length ? 40 : 0);
     return node;
   }

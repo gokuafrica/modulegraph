@@ -24,7 +24,8 @@ diagram file.
    - Go on into the functions called by the steps that run. A function called only by a step that does not run is
      not reached: no entry.
    - When the example reaches the same function from two different functions, write an entry for each call, with
-     `calledBy`.
+     `calledBy`. When one function calls it at two steps that both run, write an entry for each of those steps, with
+     `calledBy` and `atStep`, and the values of that very call. The build lists the ones that are missing.
    - When the example's entry point has `runsAs`, a call its handler makes to a function of the handler's own class
      runs that subclass's function, if the file lists one: that function gets the entry (`FORMAT.md`, "An entry
      point that runs as a subclass").

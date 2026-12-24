@@ -361,10 +361,37 @@ export function problems(d) {
       need(x.input && typeof x.input === 'object' && !Array.isArray(x.input), `${id}: an example's input is an object, argument name → value`);
       for (const m of runsProblems(f, x)) need(false, `${id}, example "${x.example}": ${m}`);
       if (x.calledBy) need(fns[x.calledBy]?.steps?.some((st) => st.kind === 'call' && st.target === id), `${id}, example "${x.example}": calledBy ${x.calledBy} is not a listed function with a step that calls ${id}`);
-      need((f.examples ?? []).filter((y) => y.example === x.example && (y.calledBy ?? '') === (x.calledBy ?? '')).length === 1, `${id}: more than one entry for example "${x.example}"${x.calledBy ? ` called by ${x.calledBy}` : ''}. One entry per example, or one per calling function with "calledBy"`);
+      if (x.atStep !== undefined) {
+        const st = fns[x.calledBy]?.steps?.[x.atStep - 1];
+        need(x.calledBy, `${id}, example "${x.example}": "atStep" is a place in the steps of the calling function, so it needs "calledBy" too`);
+        if (x.calledBy) need(st?.kind === 'call' && st.target === id, `${id}, example "${x.example}": atStep ${x.atStep} of ${x.calledBy} is not a step that calls ${id}`);
+        const callers = (fns[x.calledBy]?.examples ?? []).filter((y) => y.example === x.example && Array.isArray(y.runs));
+        if (callers.length) need(callers.some((y) => y.runs.includes(x.atStep)), `${id}, example "${x.example}": step ${x.atStep} of ${x.calledBy} does not run in this example (it is not in its "runs")`);
+      }
+      need((f.examples ?? []).filter((y) => y.example === x.example && (y.calledBy ?? '') === (x.calledBy ?? '') && (y.atStep ?? 0) === (x.atStep ?? 0)).length === 1, `${id}: more than one entry for example "${x.example}"${x.calledBy ? ` called by ${x.calledBy}` : ''}${x.atStep ? ` at step ${x.atStep}` : ''}. One entry per example, or one per call: "calledBy" for another calling function, "atStep" too when the same function calls it more than once`);
     }
   }
   return out;
+}
+
+/**
+ * Calls an example makes that no entry gives the values of: a function called more than once from the same function
+ * needs an entry per call that runs. Not an error: the page then says the values of that call are not written.
+ */
+export function unwrittenCalls(d) {
+  const out = [];
+  const fns = d.functions ?? {};
+  for (const [caller, f] of Object.entries(fns)) {
+    for (const x of f.examples ?? []) {
+      const run = (f.steps ?? []).map((s, i) => ({ ...s, place: i + 1 })).filter((s) => s.kind === 'call' && (!Array.isArray(x.runs) || x.runs.includes(s.place)));
+      for (const s of run) {
+        const same = run.filter((y) => y.target === s.target);
+        if (same[0] === s || !fns[s.target]?.steps) continue;
+        if (!(fns[s.target].examples ?? []).some((y) => y.example === x.example && y.calledBy === caller && y.atStep === s.place)) out.push(`${s.target}, example "${x.example}": ${caller} calls it again at step ${s.place}`);
+      }
+    }
+  }
+  return [...new Set(out)];
 }
 
 /** A list of changed rules or columns: each says what the change did to it and reads as one plain line. */
@@ -520,21 +547,23 @@ export function fill(d) {
     graph.source.examples = { kind: 'agent', operationsCovered: Object.values(fns).filter((f) => f.examples?.length).length, cases: d.examples.map((x) => { const e = (d.entryPoints ?? []).find((y) => y.label === x.entryPoint); return { id: x.id, label: x.label, ...(e ? { entryPoint: `${e.kind}:${e.label}` } : {}) }; }) };
   }
   // `runs` (places in the function's steps) → the ids the steps get below: `s<n>` for a call or effect, `exit:<n>` for a stop.
+  const idsOf = (f) => {
+    let calls = 0;
+    let stops = 0;
+    return (f?.steps ?? []).map((s) => (s.kind === 'stop' ? `exit:${stops++}` : `s${++calls}`));
+  };
   const reachedOf = (f, x) => {
     const all = (f.steps ?? []).map((_, i) => i + 1);
     const runs = Array.isArray(x.runs) ? x.runs : branches(f.steps ?? []) ? undefined : all;
     if (!runs) return {};
-    const ids = [];
-    let calls = 0;
-    let stops = 0;
-    for (const s of f.steps ?? []) ids.push(s.kind === 'stop' ? `exit:${stops++}` : `s${++calls}`);
+    const ids = idsOf(f);
     return { reached: runs.map((n) => ids[n - 1]).filter(Boolean) };
   };
   // A handler is not a function of the review: a call from it is a call from its entry point.
   const callerId = (fid) => { const e = (d.entryPoints ?? []).find((y) => y.handler === fid); return e ? `${e.kind}:${e.label}` : fid; };
   // An example's error is shown as one line of text; an agent may write it as { exception, message }.
   const errorText = (e) => (typeof e === 'string' ? e : [e.exception ?? e.name ?? e.what, e.message].filter(Boolean).join(': ') || JSON.stringify(e));
-  const examplesOf = (f) => (f.examples?.length ? f.examples.map((x) => ({ cases: [x.example], input: x.input, ...(x.error ? { error: errorText(x.error), ...(x.status ? { status: x.status } : {}) } : { output: x.output }), ...reachedOf(f, x), ...(x.calledBy ? { calledBy: callerId(x.calledBy) } : {}) })) : undefined);
+  const examplesOf = (f) => (f.examples?.length ? f.examples.map((x) => ({ cases: [x.example], input: x.input, ...(x.error ? { error: errorText(x.error), ...(x.status ? { status: x.status } : {}) } : { output: x.output }), ...reachedOf(f, x), ...(x.calledBy ? { calledBy: callerId(x.calledBy) } : {}), ...(x.atStep ? { atStep: idsOf(fns[x.calledBy])[x.atStep - 1] } : {}) })) : undefined);
   const paramsOf = (f) => Object.keys(f.examples?.[0]?.input ?? {}).map((name) => ({ name }));
   /** The entry point each example enters by (its label), by example id. */
   const exampleEntry = new Map((d.examples ?? []).map((x) => [x.id, x.entryPoint]));

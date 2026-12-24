@@ -10,10 +10,11 @@ import { ActionsContext, casesOf, ExampleContext, exampleFor, nodeTypes, showing
 import { NodeMenu, type MenuTarget } from './components/NodeMenu.tsx';
 import { ProposedKinds, ReviewBar } from './components/ReviewBar.tsx';
 import { isBox, layout, type Theme } from './graph/layout.ts';
-import { buildIndex, flowModel, impactModel, MODULE_TARGET, opTitle, shortRef, targetOps } from './graph/model.ts';
+import { buildIndex, calledAgain, changesInside, flowModel, impactModel, MODULE_TARGET, opTitle, shortRef, targetOps } from './graph/model.ts';
 
 type View =
-  | { mode: 'flow'; trail: string[]; focus?: string; before?: boolean }
+  /** `via`: per scope of the trail, the step of the scope before it that it was opened from, '' when only one step calls it. */
+  | { mode: 'flow'; trail: string[]; via?: string[]; focus?: string; before?: boolean }
   | { mode: 'impact'; op: string; depth: number };
 
 interface IndexEntry {
@@ -30,7 +31,7 @@ function reviewTarget(g: ModuleGraph): string {
 
 /** Same place in the graph (an impact view at any depth, a flow with any focus). */
 function viewKey(v: View): string {
-  return v.mode === 'impact' ? `impact|${v.op}` : `flow|${v.trail.join('>')}`;
+  return v.mode === 'impact' ? `impact|${v.op}` : `flow|${v.trail.join('>')}${v.via ? `|${v.via.join('>')}` : ''}`;
 }
 
 /**
@@ -42,13 +43,19 @@ function extendPath(path: View[], next: View): View[] {
   return at >= 0 ? [...path.slice(0, at), next] : [...path, next];
 }
 
+/** The first `length` steps a trail was opened through; undefined when none of them matters. */
+function viaOf(via: string[] | undefined, length: number): string[] | undefined {
+  const kept = via?.slice(0, length);
+  return kept?.some(Boolean) ? kept : undefined;
+}
+
 /** The view still makes sense after a refresh: drop what the new code no longer has. */
 function stillValid(g: ModuleGraph, view: View): View | undefined {
   const exists = (id: string) => !!(g.entryPoints[id] ?? g.operations[id] ?? (id.startsWith(MODULE_TARGET) && g.modules[id.slice(MODULE_TARGET.length)]));
   if (view.mode === 'impact') return exists(view.op) ? view : undefined;
   const keep = view.trail.findIndex((id) => !exists(id));
   const trail = keep < 0 ? view.trail : view.trail.slice(0, keep);
-  return trail.length ? { ...view, trail, focus: view.focus && exists(view.focus) ? view.focus : undefined } : undefined;
+  return trail.length ? { ...view, trail, via: viaOf(view.via, trail.length), focus: view.focus && exists(view.focus) ? view.focus : undefined } : undefined;
 }
 
 const base = import.meta.env.BASE_URL;
@@ -56,16 +63,23 @@ const FIT = { padding: 0.12, maxZoom: 1.4 };
 /** The smallest zoom a flow opens at: below it the text on a box cannot be read. */
 const READABLE = 0.8;
 
+/** What a change's chip opens: what calls the function, or for a changed handler the flow of its entry point. */
+function viewOfChange(g: ModuleGraph, root: string): View {
+  return g.entryPoints[root] ? { mode: 'flow', trail: [root] } : { mode: 'impact', op: root, depth: 1 };
+}
+
 /**
  * The view a review opens on. A change that adds an entry point opens on that entry point's flow: the new path is
- * what the change is about. Otherwise it opens on everything that reaches the first change.
+ * what the change is about. Otherwise it opens on the first of the changes that no other change reaches (the chips
+ * the list of changes starts with), on what a click on its chip shows. An entry point nobody traced has no flow to
+ * show, so it is taken only when there is nothing else.
  */
 function firstView(g: ModuleGraph): View {
   const added = Object.values(g.entryPoints).find((e) => e.change === 'added' && e.analysis === 'full');
   if (added) return { mode: 'flow', trail: [added.id] };
-  // A changed handler's chip stands for an entry point's flow, not for a function with callers.
-  const top = g.review.changes.find((c) => !c.handler);
-  return top ? { mode: 'impact', op: top.root, depth: 1 } : { mode: 'flow', trail: [Object.keys(g.entryPoints)[0]] };
+  const top = [...changesInside(g).keys()];
+  const root = top.find((id) => !g.entryPoints[id] || g.entryPoints[id].analysis === 'full') ?? top[0];
+  return root ? viewOfChange(g, root) : { mode: 'flow', trail: [Object.keys(g.entryPoints)[0]] };
 }
 
 /**
@@ -137,6 +151,7 @@ function hashFor(graphId: string, view: View): string {
   if (view.mode === 'flow') {
     p.set('v', 'flow');
     p.set('t', view.trail.join('|'));
+    if (view.via) p.set('s', view.via.join('|'));
     if (view.focus) p.set('f', view.focus);
     if (view.before) p.set('b', '1');
   } else {
@@ -176,6 +191,8 @@ export default function App() {
   const [path, setPath] = useState<View[]>([]);
   /** Right-click menu on a node. */
   const [menu, setMenu] = useState<MenuTarget>();
+  /** The box the first click of a double-click was on. */
+  const clicked = useRef<Node>(undefined);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -213,7 +230,7 @@ export default function App() {
         const h = readHash();
         if (h.g === graphId && h.v === 'flow' && h.t) {
           const trail = h.t.split('|');
-          setView({ mode: 'flow', trail, focus: h.f, before: h.b === '1' || undefined });
+          setView({ mode: 'flow', trail, via: viaOf(h.s?.split('|'), trail.length), focus: h.f, before: h.b === '1' || undefined });
         }
         else if (h.g === graphId && h.v === 'impact' && h.op) {
           setView({ mode: 'impact', op: h.op, depth: Number(h.d ?? 1) });
@@ -338,7 +355,7 @@ export default function App() {
   /** Back to a change: its impact view (for a changed handler, its entry point's flow), and the path starts again from it. */
   const goHome = useCallback((root: string) => {
     newPath.current = true;
-    navigate(gRef.current?.entryPoints[root] ? { mode: 'flow', trail: [root] } : { mode: 'impact', op: root, depth: 1 });
+    if (gRef.current) navigate(viewOfChange(gRef.current, root));
   }, [navigate]);
 
   useEffect(() => {
@@ -382,7 +399,7 @@ export default function App() {
         // A hash edited by hand (or a link to another view): read the view from the URL and adopt the entry.
         const h = readHash();
         const fromHash: View | undefined =
-          h.v === 'flow' && h.t ? { mode: 'flow', trail: h.t.split('|'), focus: h.f, before: h.b === '1' || undefined }
+          h.v === 'flow' && h.t ? { mode: 'flow', trail: h.t.split('|'), via: viaOf(h.s?.split('|'), h.t.split('|').length), focus: h.f, before: h.b === '1' || undefined }
           : h.v === 'impact' && h.op ? { mode: 'impact', op: h.op, depth: Number(h.d ?? 1) } : undefined;
         if (h.g && h.g !== graphIdRef.current) {
           nextWrite.current = 'replace';
@@ -440,16 +457,18 @@ export default function App() {
     let cancelled = false;
     if (view.mode === 'flow') {
       const scopeId = view.trail.at(-1)!;
-      const model = flowModel(g, scopeId, { root: view.trail[0], caller: view.trail.at(-2), collapsePassthrough, showResources, focusOp: view.focus, focusPath: view.focus ? ancestors(index, targetOps(g, view.focus)) : undefined, before: view.before });
+      const model = flowModel(g, scopeId, { root: view.trail[0], trail: view.trail, via: view.via, collapsePassthrough, showResources, focusOp: view.focus, focusPath: view.focus ? ancestors(index, targetOps(g, view.focus)) : undefined, before: view.before });
       for (const n of model.nodes) {
         if (n.type !== 'module') continue;
         n.data.reach = index.reach.get(n.data.opId as string)?.size ?? 0;
         n.data.callers = callerBoxes(g, index, [n.data.opId as string]);
       }
       // Keep following the same request when this flow was part of it (drilling in from a caller); else its first.
-      const shown = model.nodes.find((n) => n.id === '__entry')?.data.examples as Parameters<typeof exampleFor>[0];
-      if (shown?.length) setCaseId((cur) => (exampleFor(shown, cur) ? cur : casesOf(shown[0], 0)[0]));
-      const key = `${graphId}|${view.trail.join('>')}|${view.before ? 'before' : 'now'}|${collapsePassthrough}|${showResources}|${theme}|${Object.keys(g.scopes).length}`;
+      const start = model.nodes.find((n) => n.id === '__entry')?.data;
+      const shown = start?.examples as Parameters<typeof exampleFor>[0];
+      const unwritten = (start?.unwrittenIn as string[] | undefined) ?? [];
+      if (shown?.length) setCaseId((cur) => (exampleFor(shown, cur) || (cur && unwritten.includes(cur)) ? cur : casesOf(shown[0], 0)[0]));
+      const key = `${graphId}|${viewKey(view)}|${view.before ? 'before' : 'now'}|${collapsePassthrough}|${showResources}|${theme}|${Object.keys(g.scopes).length}`;
       layout(model, theme, 'DOWN').then((res) => {
         if (cancelled) return;
         drawn.current = { key, model, direction: 'DOWN' };
@@ -502,7 +521,7 @@ export default function App() {
 
   const actions: Actions = useMemo(
     () => ({
-      drill: async (opId) => {
+      drill: async (opId, stepId) => {
         const cg = gRef.current;
         const op = cg?.operations[opId];
         if (cg?.lazy && !op?.lazy?.calleesLoaded) {
@@ -511,7 +530,10 @@ export default function App() {
         }
         const cur = viewRef.current;
         const trail = cur?.mode === 'flow' ? [...cur.trail.slice(0, -1), ...(chainRef.current ?? cur.trail.slice(-1))] : [];
-        navigate({ mode: 'flow', trail: [...trail.filter((t) => t !== opId), opId], focus: cur?.mode === 'flow' ? cur.focus : undefined, before: cur?.mode === 'flow' ? cur.before : undefined });
+        const from = trail.at(-1);
+        const kept = trail.map((id, i) => ({ id, via: (cur?.mode === 'flow' && cur.via?.[i]) || '' })).map((t, i) => (trail[i - 1] === opId ? { ...t, via: '' } : t)).filter((t) => t.id !== opId);
+        const next = [...kept, { id: opId, via: from && stepId && gRef.current && calledAgain(gRef.current, from, stepId) ? stepId : '' }];
+        navigate({ mode: 'flow', trail: next.map((t) => t.id), via: viaOf(next.map((t) => t.via), next.length), focus: cur?.mode === 'flow' ? cur.focus : undefined, before: cur?.mode === 'flow' ? cur.before : undefined });
       },
       zoomOut: (opId) => {
         const cur = viewRef.current;
@@ -552,23 +574,32 @@ export default function App() {
   };
   const onNodeContextMenu = (e: React.MouseEvent, node: Node) => {
     e.preventDefault();
-    const d = node.data as { opId?: string; opIds?: string[]; entryId?: string };
+    const d = node.data as { opId?: string; opIds?: string[]; entryId?: string; stepId?: string };
     const sel = selectionFor(node);
     const opIds = d.opIds ?? (d.opId ? [d.opId] : sel?.type === 'op' ? [sel.id] : undefined);
     const entryId = d.entryId ?? (sel?.type === 'entry' ? sel.id : undefined);
     const box = (e.currentTarget as HTMLElement).closest('.canvas')!.getBoundingClientRect();
     // Kept inside the canvas: the menu is up to 420 wide and a few rows tall.
     const inside = (at: number, room: number, size: number) => Math.max(8, Math.min(at, room - size));
-    setMenu({ x: inside(e.clientX - box.left, box.width, 430), y: inside(e.clientY - box.top, box.height, 230), opIds, entryId, resourceId: node.type === 'resource' ? node.id : undefined, selection: sel });
+    setMenu({ x: inside(e.clientX - box.left, box.width, 430), y: inside(e.clientY - box.top, box.height, 230), opIds, stepId: d.stepId, entryId, resourceId: node.type === 'resource' ? node.id : undefined, selection: sel });
   };
-  const onNodeClick = (_: unknown, node: Node) => {
+  const onNodeClick = (e: React.MouseEvent, node: Node) => {
+    if (e.detail === 1 && !(e.target as Element).closest('button')) clicked.current = node;
     const sel = selectionFor(node);
     if (sel) setSelection(sel);
   };
-  const onNodeDoubleClick = (_: unknown, node: Node) => {
-    const d = node.data as Record<string, string>;
-    if (d.opId) actions.drill(d.opId);
-    else if (d.entryId) actions.openEntry(d.entryId);
+  // The second click of a double-click on a box presses nothing the moved picture or the side panel put under it.
+  const onAnyClick = (e: React.MouseEvent) => {
+    if (e.detail === 1) clicked.current = undefined;
+    else if (clicked.current && (e.target as Element).closest('button, a')) e.stopPropagation();
+  };
+  // A double-click opens the box its first click was on. That click also opens the side panel, which can move the
+  // picture, so the second one may land beside the box or on another one.
+  const onDoubleClick = () => {
+    const d = clicked.current?.data as Record<string, string> | undefined;
+    clicked.current = undefined;
+    if (d?.opId) actions.drill(d.opId, d.stepId);
+    else if (d?.entryId && !(view.mode === 'flow' && view.trail.length === 1 && view.trail[0] === d.entryId)) actions.openEntry(d.entryId);
   };
 
   const label = (id: string) => g.entryPoints[id]?.label ?? opTitle(g, id);
@@ -576,7 +607,7 @@ export default function App() {
   return (
     <ActionsContext.Provider value={actions}>
      <ExampleContext.Provider value={exampleCtx}>
-      <div className={`app no-left ${selection ? '' : 'no-right'}`}>
+      <div className={`app no-left ${selection ? '' : 'no-right'}`} onClickCapture={onAnyClick} onDoubleClick={onDoubleClick}>
         <header className="topbar">
           <div className="brand">◇ modulegraph <span className="muted">module-level review</span></div>
           <div className="review-title" title={[g.source.title, g.source.head && g.source.base && `${g.source.head} vs ${g.source.base}`].filter(Boolean).join('\n')}>
@@ -626,7 +657,7 @@ export default function App() {
                 {view.trail.map((id, i) => (
                   <span key={id + i} className="crumb">
                     {i > 0 && <span className="sep">›</span>}
-                    <button className="link" onClick={() => (i < view.trail.length - 1 ? goBackTo : navigate)({ mode: 'flow', trail: view.trail.slice(0, i + 1), focus: view.focus })}>{label(id)}</button>
+                    <button className="link" onClick={() => (i < view.trail.length - 1 ? goBackTo : navigate)({ mode: 'flow', trail: view.trail.slice(0, i + 1), via: viaOf(view.via, i + 1), focus: view.focus })}>{label(id)}</button>
                   </span>
                 ))}
                 {view.focus && (
@@ -711,7 +742,8 @@ export default function App() {
               colorMode={theme}
               nodesDraggable={false}
               onNodeClick={onNodeClick}
-              onNodeDoubleClick={onNodeDoubleClick}
+              // The canvas would zoom on a double-click, and keep the event from the boxes.
+              zoomOnDoubleClick={false}
               onNodeContextMenu={onNodeContextMenu}
               onPaneClick={() => setSelection(undefined)}
               onMoveEnd={(_, at) => { if (view) leftAt.current.set(viewKey(view), at); }}

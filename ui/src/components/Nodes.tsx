@@ -6,7 +6,8 @@ import { FunctionDiff } from './DiffView.tsx';
 import { exampleLabels, ObjectTree } from './ObjectTree.tsx';
 
 export interface Actions {
-  drill: (opId: string) => void;
+  /** The flow inside an operation. `stepId`: the step of the flow on screen it is opened from. */
+  drill: (opId: string, stepId?: string) => void;
   zoomOut: (opId: string) => void;
   /** Impact view of an operation, or of a whole module ("module:<id>"): who calls it, up to the entry points. */
   references: (target: string) => void;
@@ -88,11 +89,16 @@ export function ExampleTabs({ examples }: { examples: Example[] }) {
   );
 }
 
+const UNWRITTEN = 'The example calls this function more than once, and nobody wrote down what this call gets and returns';
+
 /** One line of what this module got and returned in the request being followed. */
-function ExampleLine({ examples, skippedIn }: { examples?: Example[]; skippedIn?: string[] }) {
+function ExampleLine({ examples, skippedIn, unwrittenIn }: { examples?: Example[]; skippedIn?: string[]; unwrittenIn?: string[] }) {
   const { caseId, cases } = useContext(ExampleContext);
   // The example being followed takes another path through this function: nothing to show for this step.
   if (caseId && skippedIn?.includes(caseId)) return <div className="node-example none" title={`${caseName(cases, caseId) ?? 'The example'} does not run this step`}>not reached in this example</div>;
+  if (caseId && unwrittenIn?.includes(caseId)) {
+    return <div className="node-example none" title={UNWRITTEN}>values of this repeated call are not written</div>;
+  }
   if (!examples?.length || !caseId) return null;
   const ex = exampleFor(examples, caseId);
   const name = caseName(cases, caseId) ?? 'this request';
@@ -255,7 +261,7 @@ export function ModuleNode({ data, selected }: NodeProps) {
     condition?: string; loop?: boolean; through?: string; uses?: { opId: string; module: string; changed: boolean }[]; focus?: boolean; onPath?: boolean; hasInternals: boolean; reach?: number;
     compact?: boolean; inImpact?: boolean; totalEffects: number; ops?: string[]; opIds?: string[]; beforeView?: boolean;
     delta?: string; conditionBefore?: string; ghost?: boolean; hasDiff?: boolean; stub?: boolean; partial?: boolean; unreadBelow?: boolean; skippedIn?: string[]; failsIn?: string[]; failsHereIn?: string[]; finallyOf?: string;
-    examples?: Example[];
+    examples?: Example[]; unwrittenIn?: string[]; stepId?: string;
     /** Impact view of a whole module: references go one level further up for the module, not one operation. */
     zoomTarget?: string;
     beforeMark?: string; conditionNow?: string;
@@ -311,11 +317,11 @@ export function ModuleNode({ data, selected }: NodeProps) {
         )}
         {d.partial && !d.notOpened && !d.compact && <span className="chip more" title={d.unreadBelow ? 'It calls functions nobody has read yet, so its side effects are only known as far as shown here. Open those functions to see what they do.' : 'Some modules below this one are not analyzed yet. Drill in to analyze them.'}>{d.unreadBelow ? (d.chips.length ? '+ others not known yet' : 'side effects not known yet') : '+ ? below, not analyzed'}</span>}
       </div>
-      {!d.compact && !d.ghost && <ExampleLine examples={d.examples} skippedIn={d.skippedIn} />}
+      {!d.compact && !d.ghost && <ExampleLine examples={d.examples} skippedIn={d.skippedIn} unwrittenIn={d.unwrittenIn} />}
       {!d.compact && !d.ghost && <LeavesTry failsIn={d.failsIn} failsHereIn={d.failsHereIn} />}
       <div className="node-actions">
         {d.hasInternals || d.change !== 'unchanged' || d.stub || d.partial || d.notOpened ? (
-          <button className="link nodrag" onClick={(e) => { e.stopPropagation(); actions.drill(d.opId); }}>{d.stub || d.notOpened ? 'open ⤵' : 'drill in ⤵'}</button>
+          <button className="link nodrag" onClick={(e) => { e.stopPropagation(); actions.drill(d.opId, d.stepId); }}>{d.stub || d.notOpened ? 'open ⤵' : 'drill in ⤵'}</button>
         ) : <span />}
         {d.hasDiff && !d.ghost && (
           <button className="link nodrag diff-link" onClick={(e) => { e.stopPropagation(); actions.showDiff(d.opId); }} title="Code changes, function by function">diff ±</button>
@@ -383,17 +389,16 @@ export function EntryNode({ data, selected }: NodeProps) {
   const d = data as {
     kind: string; label: string; change: string; containsChanges?: boolean; readOnly?: boolean; effectsAdded?: Effect[];
     via?: string; entryId?: string; compact?: boolean; summary?: string;
-    examples?: Example[]; exampleParams?: string[]; analysis?: string;
+    examples?: Example[]; unwrittenIn?: string[]; exampleParams?: string[]; analysis?: string;
   };
   const { caseId, cases } = useContext(ExampleContext);
-  const example = exampleFor(d.examples, caseId) ?? d.examples?.[0];
+  const example = exampleFor(d.examples, caseId) ?? (caseId && d.unwrittenIn?.includes(caseId) ? undefined : d.examples?.[0]);
   const request = caseName(cases, caseId);
   const own = review.kinds[d.kind];
   const meta = KIND_META[d.kind] ?? (own ? { icon: own.icon ?? '◆', label: `${own.label}${own.proposed ? ' (proposed)' : ''}`, cls: 'k-input' } : KIND_META.input);
-  const actions = useContext(ActionsContext);
   const writes = (d.effectsAdded ?? []).filter((e) => !['db.read', 'http', 'metric', 'log', 'cache'].includes(e.kind));
   return (
-    <div className={`node entry ${meta.cls} c-${d.change} ${selected ? 'selected' : ''}`} onDoubleClick={() => d.entryId && actions.openEntry(d.entryId)}>
+    <div className={`node entry ${meta.cls} c-${d.change} ${selected ? 'selected' : ''}`}>
       <Handle type="source" position={Position.Right} />
       <Handle type="target" position={Position.Left} />
       <div className="entry-kind">
@@ -404,6 +409,7 @@ export function EntryNode({ data, selected }: NodeProps) {
       {d.summary && <div className="box-summary" title={d.summary}>{d.summary}</div>}
       {d.via && <div className="via">via {d.via}</div>}
       {d.compact && d.analysis === 'reached' && <div className="via" title="Known to reach the change; its flow is analyzed when you open it">flow not analyzed yet · double-click to open</div>}
+      {!example && caseId && d.unwrittenIn?.includes(caseId) && <div className="node-example none" title={UNWRITTEN}>values of this repeated call are not written</div>}
       {example && (
         <div className="example">
           <div className="example-head"><span>example · input{review.illustrative ? ' (written by the agent)' : ''}</span><ExampleTabs examples={d.examples!} /></div>
@@ -423,9 +429,9 @@ export function EntryNode({ data, selected }: NodeProps) {
 }
 
 export function ExitNode({ data }: NodeProps) {
-  const d = data as { label: string; examples?: Example[]; endsEarlyIn?: string[] };
+  const d = data as { label: string; examples?: Example[]; unwrittenIn?: string[]; endsEarlyIn?: string[] };
   const { caseId } = useContext(ExampleContext);
-  const example = exampleFor(d.examples, caseId) ?? d.examples?.[0];
+  const example = exampleFor(d.examples, caseId) ?? (caseId && d.unwrittenIn?.includes(caseId) ? undefined : d.examples?.[0]);
   return (
     <div className="node exit">
       <Handle type="target" position={Position.Left} />
