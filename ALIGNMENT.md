@@ -277,7 +277,8 @@ Other pieces:
   with boxes selected and the menus open; the zoom stays put. With no id it uses the made-up demo in
   `agents/checks/demo` (two source states as plain files, turned into a throwaway git repo with no commits, so no
   author name is shipped); with ids it checks built reviews. It uses the installed Edge or Chrome and is written
-  for Windows, macOS and Linux. CI runs it on all three on every push; there, a browser that does not start is a
+  for Windows, macOS and Linux. CI runs it on all three, only when
+  someone starts it (`gh workflow run check.yml`), not on a push; there, a browser that does not start is a
   failure, not a skip.
 - `README.md`, `INSTALL.md`, `AGENTS.md`: what the tool is, how to install it, and the rules for an agent working
   in the repo.

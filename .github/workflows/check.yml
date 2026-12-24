@@ -1,9 +1,9 @@
-# Types and the review page's check on every push and pull request, on Linux, macOS and Windows. The install path
-# (setup) runs too, from a fresh checkout. The page check uses the runner's own Edge or Chrome.
+# Types and the review page's check on Linux, macOS and Windows. Runs only when someone starts it: "Run workflow" on
+# the repo's Actions page, or `gh workflow run check.yml`. The install path (setup) runs too, from a fresh checkout.
+# The page check uses the runner's own Edge or Chrome.
 name: check
 on:
-  push:
-  pull_request:
+  workflow_dispatch:
 jobs:
   check:
     strategy:
