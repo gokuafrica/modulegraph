@@ -525,15 +525,35 @@ async function checkSummary(browser, g, id) {
   else ok('the summary of the change is shown when the review opens');
 }
 
-/** Two clicks as a person makes them, on the place where the box was at the first one. */
+/**
+ * Two clicks as a person makes them, on the place where the box was at the first one. Returns what each press and
+ * click landed on, to say so when nothing opens.
+ */
 async function doubleClick(page, box, gap) {
-  const b = await box.boundingBox();
+  // A person clicks a box that stands still: until the page has fitted the picture, it does not.
+  let b = await box.boundingBox();
+  for (let i = 0; i < 8; i++) {
+    await page.waitForTimeout(500);
+    const now = await box.boundingBox();
+    if (b && now && b.x === now.x && b.y === now.y && b.width === now.width) break;
+    b = now;
+  }
   if (!b) throw new Error('the box to double-click is not on the page');
+  await page.evaluate(() => {
+    window.landed = [];
+    for (const kind of ['mousedown', 'mouseup', 'click', 'dblclick']) {
+      window.addEventListener(kind, (e) => {
+        const at = e.target.closest?.('.react-flow__node')?.dataset.id ?? e.target.closest?.('[class]')?.getAttribute('class') ?? e.target.tagName;
+        window.landed.push(`${kind} ${e.detail} on ${String(at).slice(0, 40)}`);
+      }, true);
+    }
+  });
   await page.mouse.move(b.x + b.width / 2, b.y + 8);
   await page.mouse.down({ clickCount: 1 }); await page.mouse.up({ clickCount: 1 });
   await page.waitForTimeout(gap);
   await page.mouse.down({ clickCount: 2 }); await page.mouse.up({ clickCount: 2 });
   await page.waitForTimeout(1200);
+  return page.evaluate(() => window.landed.join(', '));
 }
 
 /**
@@ -547,11 +567,11 @@ async function checkDoubleClick(browser, views, g, id) {
     for (const gap of [40, 200]) {
       const page = await openPage(browser, { width: 1700, height: 1000 });
       await open(page, hash);
-      await doubleClick(page, page.locator(selector).first(), gap);
+      const landed = await doubleClick(page, page.locator(selector).first(), gap);
       const at = new URLSearchParams((await page.evaluate(() => location.hash)).slice(1));
       await page.close();
       tried++;
-      if (at.get('v') !== 'flow' || at.get('t')?.split('|').at(-1) !== want) problems.push(`${what} (${gap} ms between the clicks) left the page at ${at.get('v')} ${at.get('t') ?? at.get('op')}`);
+      if (at.get('v') !== 'flow' || at.get('t')?.split('|').at(-1) !== want) problems.push(`${what} (${gap} ms between the clicks) left the page at ${at.get('v')} ${at.get('t') ?? at.get('op')} (${landed})`);
     }
   };
   const flow = views.find((v) => v.flow && !v.before && v.trail.length === 1);
