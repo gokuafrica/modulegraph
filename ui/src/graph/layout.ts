@@ -5,6 +5,9 @@ import type { Model, VEdge } from './model.ts';
 
 const elk = new ELK();
 
+/** A box drawn around other nodes: a transaction, or a try. */
+export const isBox = (type: string) => type === 'txgroup' || type === 'trygroup';
+
 export type Theme = 'dark' | 'light';
 
 /** Edge colours per theme. Concrete values, not CSS variables: React Flow derives marker ids from the colour. */
@@ -17,18 +20,20 @@ const DASH: Partial<Record<VEdge['kind'], string>> = { control: '5 4', read: '2 
 const WIDTH: Record<VEdge['kind'], number> = { data: 1.6, control: 1.2, call: 1.6, read: 1.1, write: 1.3, branch: 1.6, removed: 1.3 };
 
 /** Layered left→right layout with ELK-routed orthogonal edges (they go around nodes) and placed labels. */
-export async function layout(model: Model, theme: Theme): Promise<{ nodes: Node[]; edges: Edge[] }> {
-  // Boxes (transactions) are ELK compound nodes sized around their members; coordinates all come back absolute.
-  const elkNode = (n: Model['nodes'][number]): ElkNode => n.type === 'txgroup'
-    ? { id: n.id, layoutOptions: { 'elk.padding': '[top=34,left=18,bottom=16,right=18]', 'elk.spacing.nodeNode': '24' }, children: model.nodes.filter((c) => c.parent === n.id).map(elkNode) }
+/** `DOWN`: a flow, its steps top to bottom in the order they run. `RIGHT`: the impact view. */
+export async function layout(model: Model, theme: Theme, direction: 'RIGHT' | 'DOWN' = 'RIGHT'): Promise<{ nodes: Node[]; edges: Edge[] }> {
+  // Boxes (transactions, tries) are ELK compound nodes sized around their members, one inside another where the
+  // model says so; coordinates all come back absolute.
+  const elkNode = (n: Model['nodes'][number]): ElkNode => isBox(n.type)
+    ? { id: n.id, layoutOptions: { 'elk.padding': '[top=34,left=18,bottom=16,right=18]', 'elk.spacing.nodeNode': '24', 'elk.layered.spacing.nodeNodeBetweenLayers': direction === 'DOWN' ? '34' : '70', 'elk.layered.spacing.edgeNodeBetweenLayers': '22' }, children: model.nodes.filter((c) => c.parent === n.id).map(elkNode) }
     : { id: n.id, width: n.width, height: n.height };
   const graph = await elk.layout({
     id: 'root',
     layoutOptions: {
       'elk.algorithm': 'layered',
-      'elk.direction': 'RIGHT',
+      'elk.direction': direction,
       'elk.edgeRouting': 'ORTHOGONAL',
-      'elk.layered.spacing.nodeNodeBetweenLayers': '70',
+      'elk.layered.spacing.nodeNodeBetweenLayers': direction === 'DOWN' ? '34' : '70',
       'elk.layered.spacing.edgeNodeBetweenLayers': '22',
       'elk.spacing.nodeNode': '34',
       'elk.spacing.edgeNode': '18',
@@ -62,7 +67,7 @@ export async function layout(model: Model, theme: Theme): Promise<{ nodes: Node[
     position: pos.get(n.id) ?? { x: 0, y: 0 },
     data: n.data,
     // Rendered size = the size ELK routed against, so edges meet the node borders.
-    ...(n.type === 'txgroup'
+    ...(isBox(n.type)
       ? { style: { width: placed.get(n.id)?.width, height: placed.get(n.id)?.height, pointerEvents: 'none' as const }, zIndex: -1, selectable: false, draggable: false }
       : { style: { width: n.width, height: n.height } }),
   }));

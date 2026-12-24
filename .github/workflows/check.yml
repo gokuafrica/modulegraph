@@ -1,6 +1,5 @@
-# Types and the analyzer's checks (intent matching, framework adapters, change grouping, lazy == full, review
-# lifecycle) on every push and pull request, on Linux, macOS and Windows: the install path (setup) runs too, from a
-# fresh checkout. The checks analyze the demo branches, so the whole history is fetched.
+# Types and the review page's check on every push and pull request, on Linux, macOS and Windows. The install path
+# (setup) runs too, from a fresh checkout. The page check uses the runner's own Edge or Chrome.
 name: check
 on:
   push:
@@ -14,14 +13,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: git config --global user.email ci@example.com
-      - run: git config --global user.name ci
       - run: node scripts/setup.mjs --no-skill
       - run: npm run check
-      - run: npm test
+      - run: npm run check:page

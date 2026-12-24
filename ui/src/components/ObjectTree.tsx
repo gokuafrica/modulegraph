@@ -32,7 +32,7 @@ function Row({ value, label, defaultOpen, added, removed, mark }: {
   const [open, setOpen] = useState(!!defaultOpen && expandable);
   return (
     <div className={`ot-row ${mark === '+' ? 'ot-added' : mark === '-' ? 'ot-removed' : ''}`}>
-      <div className={`ot-line ${expandable ? 'ot-toggle' : ''}`} onClick={() => expandable && setOpen(!open)}>
+      <div className={`ot-line ${expandable ? 'ot-toggle' : ''}`} title={!expandable && typeof value === 'string' ? value : undefined} onClick={() => expandable && setOpen(!open)}>
         <span className="ot-caret">{expandable ? (open ? '▾' : '▸') : ''}</span>
         {mark && <span className="ot-mark">{mark}</span>}
         {label !== undefined && <><span className="ot-key">{label}</span><span className="ot-colon">: </span></>}

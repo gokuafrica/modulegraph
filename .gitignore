@@ -1,18 +1,8 @@
 node_modules/
 dist/
-.modulegraph-tmp/
 *.log
 .playwright-mcp/
 .worktrees/
-
-# Shipped demo graphs: only `npm run demo` writes them (reviews and `npm run live` go to ~/.modulegraph/reviews).
-# Anything else that lands here is a local review.
-ui/public/graphs/*
-!ui/public/graphs/index.json
-!ui/public/graphs/demo-*
-!ui/public/graphs/live-*
-!ui/public/graphs/snapshot-main.json
-!ui/public/graphs/snapshot-main.brief.md
 
 # Local settings, secrets and editor/OS files
 .env
@@ -25,3 +15,6 @@ coverage/
 ._*
 Thumbs.db
 desktop.ini
+
+# A note that travels with a zip of this tree; not part of the repo
+HANDOVER.md

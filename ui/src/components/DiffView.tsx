@@ -1,8 +1,8 @@
 import { diffWordsWithSpace } from 'diff';
 import { useMemo, useState } from 'react';
 import type { CodeChange, DiffLine } from '../../../schema/modulegraph.ts';
+import { DIFF_COMPACT_ROWS, DIFF_CONTEXT as CONTEXT } from '../graph/model.ts';
 
-const CONTEXT = 3;
 const LONG_ADDED = 40;
 
 /**
@@ -36,10 +36,11 @@ export function DiffPanel({ title, changes, onClose }: { title: string; changes:
             <div key={file} className="diff-nav-file">
               <div className="diff-nav-path" title={file}>{shortPath(file)}</div>
               {changes.map((c, i) => c.file !== file ? null : (
-                <button key={i} className={`diff-nav-fn ${i === active ? 'on' : ''}`} onClick={() => scrollTo(i)}>
+                <button key={i} className={`diff-nav-fn ${i === active ? 'on' : ''}`} title={c.name} onClick={() => scrollTo(i)}>
                   <span className={`st st-${c.status}`}>{c.status[0].toUpperCase()}</span>
                   <span className="fn-name">{c.name}</span>
-                  <span className="muted small">{c.role === 'helper' ? 'helper' : ''}</span>
+                  {/* An empty cell: the row is a grid of four columns. */}
+                  <span className="muted small" />
                   <span className="counts"><span className="plus">+{c.added}</span> <span className="minus">−{c.removed}</span></span>
                 </button>
               ))}
@@ -60,11 +61,11 @@ export function FunctionDiff({ change, id, compact }: { change: CodeChange; id?:
       <div className="fn-diff-head">
         <span className={`badge b-${change.status === 'removed' ? 'removed' : change.status}`}>{change.status}</span>
         <b>{change.name}</b>
-        <span className="muted small">{change.role === 'helper' ? 'inlined helper' : change.role}</span>
+        <span className="muted small">{change.role}</span>
         <span className="muted small file">{change.file}:{change.line}</span>
         <span className="counts small"><span className="plus">+{change.added}</span> <span className="minus">−{change.removed}</span></span>
       </div>
-      <Hunks lines={change.diff} max={compact ? 30 : undefined} />
+      <Hunks lines={change.diff} max={compact ? DIFF_COMPACT_ROWS : undefined} />
     </section>
   );
 }

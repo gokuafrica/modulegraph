@@ -1,53 +1,79 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { AnalysisIssue, Finding, ModuleGraph, ReviewChange } from '../../../schema/modulegraph.ts';
-import { opTitle } from '../graph/model.ts';
+import { useContext, useMemo, useState } from 'react';
+import type { ModuleGraph, ReviewChange } from '../../../schema/modulegraph.ts';
+import { changesInside, opTitle } from '../graph/model.ts';
 import { ActionsContext } from './Nodes.tsx';
 
 /**
- * The review's home base, always on screen: one chip per change (riskiest first), named after the module where it
- * begins; changed modules reached only through it are counted inside it, not listed again. A chip opens that
+ * The review's home base, always on screen: one chip per change (in the order the code reaches them), named after
+ * the module where it begins; changed modules reached only through it are counted inside it, not listed again. A chip opens that
  * module's impact view and starts a new path from it, so wherever exploring leads, the change is one click away.
- * Also: find any entry point or module, and the machine checks.
+ * A changed handler has a chip too, named after the handler: it opens the flow of its entry point.
+ * The list starts with only the changes that no other change reaches: following their flows down passes the
+ * others, so each of those chips says how many are inside it. One click lists all of them.
+ * Also: find any entry point or module.
  */
+const MANY_CHANGES = 6;
+
 export function ReviewBar({ g, home, onHome }: { g: ModuleGraph; home?: string; onHome: (opId: string) => void }) {
-  const actions = useContext(ActionsContext);
-  const hasDiff = g.source.mode !== 'snapshot';
+  const all = g.review.changes;
+  // Reviewing starts at the changes no other change reaches; the others are met on the way down from them.
+  const inside = useMemo(() => changesInside(g), [g]);
+  const top = all.filter((c) => inside.has(c.root));
+  // A long list takes rows of the screen away from the diagram: it starts closed, with only the change being looked at.
+  const many = top.length > MANY_CHANGES;
+  const fewer = top.length < all.length && !many;
+  const [open, setOpen] = useState(!many && !fewer);
+  // Closed, a change that is being looked at keeps its chip even when it is one of those inside another.
+  const shown = open ? all : all.filter((c) => c.root === home || (fewer && inside.has(c.root)));
+  const hiddenIn = (c: ReviewChange) => (!open && fewer ? inside.get(c.root) ?? [] : []);
   return (
     <div className="review-bar">
-      <span className="bar-label" title="What this change touches, riskiest first. Click one to see everything that calls it; your path starts again from there.">
-        {hasDiff ? 'Changes' : 'No change (snapshot)'}
+      <span className="bar-label" title={`What this change touches, in the order the code reaches it. Click one to see everything that calls it (for a changed handler: its entry point's flow); your path starts again from there.`}>
+        Changes
       </span>
+      {g.review.changes.length > 1 && (
+        <button
+          className="bar-toggle"
+          data-closed={fewer ? 'top' : 'current'}
+          onClick={() => setOpen(!open)}
+          title={!fewer ? (open ? 'Hide the list of changes' : 'Show every change')
+            : open ? `Show only the ${top.length} change${top.length > 1 ? 's' : ''} that no other change reaches. Following ${top.length > 1 ? 'their flows' : 'its flow'} down passes the other ${all.length - top.length}.`
+            : `Shown: the ${top.length} change${top.length > 1 ? 's' : ''} that no other change reaches. The other ${all.length - top.length} are inside ${top.length > 1 ? 'them' : 'it'}: you pass them when you follow ${top.length > 1 ? 'their flows' : 'its flow'} down. Click to list all ${all.length}.`}
+        >
+          {!open ? `▸ all ${all.length}` : fewer ? `▾ top-level ${top.length}` : '▾ hide'}
+        </button>
+      )}
       <div className="change-chips">
-        {g.review.changes.map((c) => (
-          <button key={c.root} className={`change-chip ${home === c.root ? 'on' : ''}`} onClick={() => onHome(c.root)} title={changeTip(g, c)}>
-            <span className={`badge risk-${c.risk}`}>{c.risk}</span>
-            <span className="change-name">{opTitle(g, c.root)}</span>
-            {c.parts.length > 0 && <span className="change-parts">+{c.parts.length} inside</span>}
-            <span className={`st-dot st-${g.operations[c.root]?.change ?? 'modified'}`} />
+        {shown.map((c) => (
+          <button key={c.root} data-root={c.root} className={`change-chip ${home === c.root ? 'on' : ''}`} onClick={() => onHome(c.root)} title={changeTip(g, c, hiddenIn(c))}>
+            <span className="change-name">{c.handler ?? opTitle(g, c.root)}</span>
+            {hiddenIn(c).length > 0 && <span className="change-parts">+{hiddenIn(c).length} inside</span>}
+            <span className={`st-dot st-${(g.entryPoints[c.root] ?? g.operations[c.root])?.change ?? 'modified'}`} />
           </button>
         ))}
-        {hasDiff && g.review.changes.length === 0 && <span className="muted small">no module changes</span>}
+        {g.review.changes.length === 0 && <span className="muted small">no module changes</span>}
       </div>
       <div className="spacer" />
       <Search g={g} />
-      <Checks g={g} focus={(f) => {
-        const s = f.subject;
-        if (!s) return;
-        if (s.type === 'entry') actions.openEntry(s.id);
-        else if (s.type === 'operation') actions.zoomOut(s.id);
-        else if (s.type === 'module') actions.references(`module:${s.id}`);
-      }} />
     </div>
   );
 }
 
 /** What a change chip says on hover: why the root changed, the changed modules inside it, and how far it reaches. */
-function changeTip(g: ModuleGraph, c: ReviewChange): string {
+function changeTip(g: ModuleGraph, c: ReviewChange, hidden: string[] = []): string {
+  // The changes this one reaches, when they have no chip of their own right now.
+  const below = hidden.length ? ['', `Changed inside it (you pass ${hidden.length > 1 ? 'them' : 'it'} when you follow this flow down):`, ...hidden.map((r) => `  ${g.review.changes.find((x) => x.root === r)?.handler ?? opTitle(g, r)}`)] : [];
+  // A changed handler: its chip opens the flow of its entry point.
+  if (c.handler) {
+    const flow = g.entryPoints[c.root]?.label ?? c.root;
+    return [c.reach > 1
+      ? `${c.handler}: the handler of ${c.reach} entry points.\n\nClick: the flow of ${flow}, the first of them.`
+      : `${c.handler}: the handler of ${flow}.\n\nClick: its flow.`, ...below].join('\n');
+  }
   const why = new Map(g.review.queue.map((q) => [q.operation, q]));
   return [
-    `${opTitle(g, c.root)}: ${c.risk} change risk (${why.get(c.root)?.reason})`,
-    ...(c.parts.length ? ['', 'Changed inside it (reached only through it):', ...c.parts.map((p) => `  ${why.get(p)?.risk}  ${opTitle(g, p)}: ${why.get(p)?.reason}`)] : []),
-    ...(c.alsoIn?.length ? ['', `Also reached through the change in ${c.alsoIn.map((r) => opTitle(g, r)).join(', ')}; other flows reach it too.`] : []),
+    `${opTitle(g, c.root)}: ${why.get(c.root)?.reason}`,
+    ...below,
     '',
     `Reached from ${c.reach} entry point${c.reach === 1 ? '' : 's'}. Click: everything that calls it.`,
   ].join('\n');
@@ -78,8 +104,8 @@ function Search({ g }: { g: ModuleGraph }) {
       {results.length > 0 && (
         <div className="search-results">
           {results.map((r) => (
-            <div key={r.id} className="search-item" onClick={() => { r.open(); setQuery(''); }}>
-              <span className={`kind-dot k-${r.kind}`} />{r.label}<span className="muted small search-hint">{r.hint}</span>
+            <div key={r.id} className="search-item" title={r.label} onClick={() => { r.open(); setQuery(''); }}>
+              <span className={`kind-dot k-${r.kind}`} /><span className="search-label">{r.label}</span><span className="muted small search-hint">{r.hint}</span>
             </div>
           ))}
         </div>
@@ -88,99 +114,35 @@ function Search({ g }: { g: ModuleGraph }) {
   );
 }
 
-function Checks({ g, focus }: { g: ModuleGraph; focus: (f: Finding) => void }) {
+/**
+ * Block types an agent proposed in this review because nothing in the list fit. The user approves or rejects each;
+ * an approved one joins modulegraph's list, so every later review can use it.
+ */
+export function ProposedKinds({ g, onDecide }: { g: ModuleGraph; onDecide: (name: string, decision: 'approve' | 'reject') => void }) {
   const [open, setOpen] = useState(false);
-  const [showOld, setShowOld] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
-    window.addEventListener('mousedown', close);
-    return () => window.removeEventListener('mousedown', close);
-  }, [open]);
-  const hasDiff = g.source.mode !== 'snapshot';
-  const severity = { error: 0, warning: 1, info: 2 };
-  const sorted = [...g.findings].sort((a, b) => severity[a.severity] - severity[b.severity]);
-  const current = sorted.filter((f) => f.isNew || !hasDiff);
-  const old = hasDiff ? sorted.filter((f) => !f.isNew) : [];
-  const errors = current.filter((f) => f.severity === 'error').length;
-  const warnings = current.filter((f) => f.severity === 'warning').length;
-  const summary = [errors && `${errors} error${errors > 1 ? 's' : ''}`, warnings && `${warnings} warning${warnings > 1 ? 's' : ''}`].filter(Boolean).join(', ');
-  // The brief's verdict: an analysis that could not see everything is not "all clear", whatever the rules found.
-  const all = g.incomplete ?? [];
-  // A property that fails on one operation is shown on its box, not as a review-wide state.
-  const incomplete = all.filter((i) => !(i.kind === 'invariant' && i.scope && g.operations[i.scope]));
-  const scoped = all.filter((i) => !incomplete.includes(i));
-  // A change that reaches a call the analysis can't follow is not "all clear" either: its ⚠ is on its box.
-  const gapped = Object.values(g.operations).filter((op) => (op.change !== 'unchanged' || op.containsChanges) && op.gaps?.length).length;
-  const state = errors ? 'sev-error' : incomplete.length ? 'sev-incomplete' : warnings || gapped ? 'sev-warning' : 'ok';
-  const notFollowed = gapped ? `${gapped} change${gapped > 1 ? 's' : ''} with calls not followed (⚠ on ${gapped > 1 ? 'their boxes' : 'its box'})` : '';
-  const label = incomplete.length
-    ? `◐ incomplete analysis${summary ? `, ${summary}` : ''}`
-    : `${errors ? '✖' : warnings || gapped ? '⚠' : '✓'} checks${summary || notFollowed ? `: ${[summary, notFollowed].filter(Boolean).join(', ')}` : current.length ? `: ${current.length} note${current.length > 1 ? 's' : ''}` : ': all clear'}`;
+  const proposed = Object.entries(g.kinds ?? {}).filter(([, k]) => k.proposed);
+  if (!proposed.length) return null;
   return (
-    <div className="checks-menu" ref={ref}>
-      <button className={`checks-button ${state}`} onClick={() => setOpen(!open)}
-        title={incomplete.length
-          ? `The analysis could not see everything (${incomplete.map((i) => i.kind).join(', ')}): "no findings" means nothing here. Click for what is missing and the profile rules that fix it.`
-          : 'What the machine checked: architecture rules, undeclared and undisclosed side effects'}>
-        {label}
+    <div className="checks-menu">
+      <button className="checks-button sev-warning" onClick={() => setOpen(!open)} title="The agent met something no block type fits and proposes a new one. Nothing is added until you approve it.">
+        ◆ {proposed.length} proposed block type{proposed.length > 1 ? 's' : ''}
       </button>
       {open && (
         <div className="checks-pop">
-          {incomplete.length > 0 && (
-            <div className="incomplete-block">
-              <div className="incomplete-title">Analysis incomplete: what follows may be missing side effects, entry points or changes</div>
-              {incomplete.map((issue, i) => <IncompleteRow key={i} issue={issue} profile={g.source.profile?.path} />)}
+          {proposed.map(([name, k]) => (
+            <div key={name} className="kind-row">
+              <div>
+                <div><b>{k.label}</b> <code>{name}</code> <span className="muted small">{k.for === 'effect' ? 'side effect' : 'entry point'}{k.where ? ` · first met at ${k.where}` : ''}</span></div>
+                <div className="muted small">{k.means}</div>
+              </div>
+              <div className="kind-actions">
+                <button onClick={() => onDecide(name, 'approve')} title="Add it to modulegraph's list: every later review can use it">approve</button>
+                <button onClick={() => onDecide(name, 'reject')} title="Not a block type: these boxes stay plain, and agents are told not to propose it again">reject</button>
+              </div>
             </div>
-          )}
-          {scoped.length > 0 && (
-            <div className="small muted">On single operations (⚠ on their boxes): {scoped.map((i) => i.message).join('; ')}</div>
-          )}
-          {current.length === 0 && <div className="muted small">{incomplete.length ? 'No findings from the parts the analysis sees.' : `Nothing new${hasDiff ? ' from this change' : ''}.`}</div>}
-          {current.map((f, i) => <CheckRow key={i} f={f} onClick={() => { focus(f); setOpen(false); }} />)}
-          {old.length > 0 && (
-            <div className="small clickable muted" onClick={() => setShowOld(!showOld)}>
-              {showOld ? '▾' : '▸'} {old.length} pre-existing, not caused by this change
-            </div>
-          )}
-          {showOld && old.map((f, i) => <CheckRow key={`o${i}`} f={f} onClick={() => { focus(f); setOpen(false); }} />)}
+          ))}
         </div>
       )}
-    </div>
-  );
-}
-
-/** One thing the analysis could not see, what to do about it, and the profile JSON that fixes it (copyable). */
-function IncompleteRow({ issue, profile }: { issue: AnalysisIssue; profile?: string }) {
-  // Few items: shown at once, next to the rule that acts on them. Many: behind one more click.
-  const [details, setDetails] = useState((issue.items?.length ?? 0) <= 8);
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="incomplete-issue" data-kind={issue.kind}>
-      <div className="incomplete-head"><code>{issue.kind}</code> {issue.message}</div>
-      {issue.hint && <div className="small muted">{issue.hint}</div>}
-      {(issue.items?.length ?? 0) > 0 && (
-        <div className="small clickable muted" onClick={() => setDetails(!details)}>{details ? '▾' : '▸'} {issue.items!.length} sign{issue.items!.length > 1 ? 's' : ''}</div>
-      )}
-      {details && <ul className="incomplete-items">{issue.items!.map((it, i) => <li key={i}>{it}</li>)}</ul>}
-      {issue.suggestion && (
-        <div className="incomplete-suggestion">
-          <div className="small muted">Add to the profile{profile ? <>, <code>{profile}</code></> : ''}:</div>
-          <pre>{issue.suggestion}</pre>
-          <button className="small" onClick={() => { void navigator.clipboard?.writeText(issue.suggestion!); setCopied(true); }}>{copied ? 'copied' : 'copy'}</button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function CheckRow({ f, onClick }: { f: Finding; onClick: () => void }) {
-  const icon = f.severity === 'error' ? '✖' : f.severity === 'warning' ? '⚠' : 'ℹ';
-  return (
-    <div className={`check sev-${f.severity}`} onClick={onClick} title={[f.message, f.hint].filter(Boolean).join('\n\n')}>
-      <span className="check-icon">{icon}</span>
-      <span className="check-text wrap">{f.message}</span>
     </div>
   );
 }

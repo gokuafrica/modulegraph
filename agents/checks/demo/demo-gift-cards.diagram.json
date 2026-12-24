@@ -1,0 +1,519 @@
+{
+ "repo": "<filled in by page-check.mjs>",
+ "base": "<filled in by page-check.mjs>",
+ "head": "<filled in by page-check.mjs>",
+ "title": "Gift-card orders skip the fraud check",
+ "summary": "Placing an order now runs the fraud check only when the product is not a gift card. Gift-card orders are saved without a fraud check. Placing an order no longer emits the `order.fraud-check` event. The fraud check request now also carries the product. The order-retry consumer now places orders through a new `placeAgain`, which only calls `place`. Both the HTTP order route and the order-retry Kafka consumer place orders through this code.",
+ "examples": [
+  {
+   "id": "gift-card",
+   "label": "Gift-card order of €50",
+   "entryPoint": "POST /orders"
+  },
+  {
+   "id": "book",
+   "label": "Book order of €20",
+   "entryPoint": "POST /orders"
+  },
+  {
+   "id": "retry-gift-card",
+   "label": "Retried gift-card order of €100",
+   "entryPoint": "topic order-retry"
+  },
+  {
+   "id": "retry-book",
+   "label": "Retried book order of €15",
+   "entryPoint": "topic order-retry"
+  },
+  {
+   "id": "retry-no-amount",
+   "label": "Retried order with an amount of 0",
+   "entryPoint": "topic order-retry"
+  }
+ ],
+ "entryPoints": [
+  {
+   "kind": "api",
+   "label": "POST /orders",
+   "handler": "OrdersController.create",
+   "file": "src/orders/orders.controller.ts",
+   "line": 10,
+   "reaches": [
+    "OrdersService.place",
+    "FraudClient.check"
+   ],
+   "traced": true
+  },
+  {
+   "kind": "consumer",
+   "label": "topic order-retry",
+   "handler": "OrderRetryConsumer.onRetry",
+   "file": "src/orders/orders.controller.ts",
+   "line": 23,
+   "reaches": [
+    "OrdersService.placeAgain",
+    "OrdersService.place",
+    "FraudClient.check"
+   ],
+   "traced": true
+  }
+ ],
+ "functions": {
+  "OrdersController.create": {
+   "file": "src/orders/orders.controller.ts",
+   "line": 11,
+   "endLine": 13,
+   "summary": "Takes the order from the request body and places it, returning the saved order.",
+   "examples": [
+    {
+     "example": "gift-card",
+     "input": {
+      "dto": {
+       "customerId": "c-1",
+       "product": "GIFT_CARD",
+       "amount": 50
+      }
+     },
+     "output": {
+      "id": "3f6c1a2e-8b4d-4c1e-9a7f-1d2e3c4b5a60",
+      "customerId": "c-1",
+      "product": "GIFT_CARD",
+      "amount": 50
+     },
+     "runs": [
+      1
+     ]
+    },
+    {
+     "example": "book",
+     "input": {
+      "dto": {
+       "customerId": "c-2",
+       "product": "BOOK",
+       "amount": 20
+      }
+     },
+     "output": {
+      "id": "9b2d4e6f-1a3c-4e5b-8d7f-2c4e6a8b0d12",
+      "customerId": "c-2",
+      "product": "BOOK",
+      "amount": 20
+     },
+     "runs": [
+      1
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "kind": "call",
+     "target": "OrdersService.place",
+     "label": "place the order",
+     "line": 12
+    }
+   ]
+  },
+  "OrderRetryConsumer.onRetry": {
+   "file": "src/orders/orders.controller.ts",
+   "line": 24,
+   "endLine": 34,
+   "change": "modified",
+   "summary": "Takes an order that failed earlier from the order-retry topic and places it again. An order without an amount is rejected. Every failure, the rejection included, is logged and passed on.",
+   "examples": [
+    {
+     "example": "retry-gift-card",
+     "input": {
+      "dto": {
+       "customerId": "c-3",
+       "product": "GIFT_CARD",
+       "amount": 100
+      }
+     },
+     "runs": [
+      2
+     ]
+    },
+    {
+     "example": "retry-book",
+     "input": {
+      "dto": {
+       "customerId": "c-4",
+       "product": "BOOK",
+       "amount": 15
+      }
+     },
+     "runs": [
+      2
+     ]
+    },
+    {
+     "example": "retry-no-amount",
+     "input": {
+      "dto": {
+       "customerId": "c-5",
+       "product": "BOOK",
+       "amount": 0
+      }
+     },
+     "error": "Error: a retried order needs an amount above 0",
+     "runs": [
+      1,
+      3,
+      4
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "kind": "stop",
+     "what": "Error",
+     "label": "reject the order without an amount",
+     "condition": "only when the amount is not above 0",
+     "try": "placing the order again",
+     "line": 27
+    },
+    {
+     "kind": "call",
+     "target": "OrdersService.placeAgain",
+     "label": "place the order again",
+     "try": "placing the order again",
+     "line": 29
+    },
+    {
+     "kind": "effect",
+     "effect": {
+      "kind": "log",
+      "target": "OrderRetryConsumer"
+     },
+     "label": "log the failure",
+     "catch": "placing the order again",
+     "line": 31
+    },
+    {
+     "kind": "stop",
+     "what": "the same error",
+     "label": "pass the error on",
+     "catch": "placing the order again",
+     "line": 32
+    }
+   ],
+   "before": {
+    "line": 24,
+    "endLine": 34,
+    "steps": [
+     {
+      "kind": "stop",
+      "what": "Error",
+      "label": "reject the order without an amount",
+      "condition": "only when the amount is not above 0",
+      "try": "placing the order again",
+      "line": 27
+     },
+     {
+      "kind": "call",
+      "target": "OrdersService.place",
+      "label": "place the order again",
+      "try": "placing the order again",
+      "line": 29
+     },
+     {
+      "kind": "effect",
+      "effect": {
+       "kind": "log",
+       "target": "OrderRetryConsumer"
+      },
+      "label": "log the failure",
+      "catch": "placing the order again",
+      "line": 31
+     },
+     {
+      "kind": "stop",
+      "what": "the same error",
+      "label": "pass the error on",
+      "catch": "placing the order again",
+      "line": 32
+     }
+    ]
+   }
+  },
+  "OrdersService.place": {
+   "file": "src/orders/orders.service.ts",
+   "line": 15,
+   "endLine": 23,
+   "change": "modified",
+   "summary": "Rejects an order without a customer. Runs the fraud check unless the order is a gift card, then saves the order.",
+   "examples": [
+    {
+     "example": "gift-card",
+     "input": {
+      "dto": {
+       "customerId": "c-1",
+       "product": "GIFT_CARD",
+       "amount": 50
+      }
+     },
+     "output": {
+      "id": "3f6c1a2e-8b4d-4c1e-9a7f-1d2e3c4b5a60",
+      "customerId": "c-1",
+      "product": "GIFT_CARD",
+      "amount": 50
+     },
+     "runs": [
+      3
+     ]
+    },
+    {
+     "example": "book",
+     "input": {
+      "dto": {
+       "customerId": "c-2",
+       "product": "BOOK",
+       "amount": 20
+      }
+     },
+     "output": {
+      "id": "9b2d4e6f-1a3c-4e5b-8d7f-2c4e6a8b0d12",
+      "customerId": "c-2",
+      "product": "BOOK",
+      "amount": 20
+     },
+     "runs": [
+      2,
+      3
+     ]
+    },
+    {
+     "example": "retry-gift-card",
+     "input": {
+      "dto": {
+       "customerId": "c-3",
+       "product": "GIFT_CARD",
+       "amount": 100
+      }
+     },
+     "output": {
+      "id": "c7e9a1b3-5d2f-4a6c-b8e0-3f5a7c9e1b24",
+      "customerId": "c-3",
+      "product": "GIFT_CARD",
+      "amount": 100
+     },
+     "runs": [
+      3
+     ]
+    },
+    {
+     "example": "retry-book",
+     "input": {
+      "dto": {
+       "customerId": "c-4",
+       "product": "BOOK",
+       "amount": 15
+      }
+     },
+     "output": {
+      "id": "e1a3c5b7-9d0f-4b2e-a4c6-5e7a9c1b3d36",
+      "customerId": "c-4",
+      "product": "BOOK",
+      "amount": 15
+     },
+     "runs": [
+      2,
+      3
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "kind": "stop",
+     "what": "BadRequestException",
+     "label": "reject the order without a customer",
+     "condition": "only when the order has no customer",
+     "line": 17
+    },
+    {
+     "kind": "call",
+     "target": "FraudClient.check",
+     "label": "check the order for fraud",
+     "condition": "only when the product is not a gift card",
+     "line": 20
+    },
+    {
+     "kind": "effect",
+     "effect": {
+      "kind": "db.write",
+      "target": "orders"
+     },
+     "label": "write orders",
+     "line": 22
+    }
+   ],
+   "before": {
+    "line": 17,
+    "endLine": 24,
+    "steps": [
+     {
+      "kind": "stop",
+      "what": "BadRequestException",
+      "label": "reject the order without a customer",
+      "condition": "only when the order has no customer",
+      "line": 19
+     },
+     {
+      "kind": "effect",
+      "effect": {
+       "kind": "event",
+       "target": "order.fraud-check"
+      },
+      "label": "announce the fraud check",
+      "line": 21
+     },
+     {
+      "kind": "call",
+      "target": "FraudClient.check",
+      "label": "check the order for fraud",
+      "line": 22
+     },
+     {
+      "kind": "effect",
+      "effect": {
+       "kind": "db.write",
+       "target": "orders"
+      },
+      "label": "write orders",
+      "line": 23
+     }
+    ]
+   }
+  },
+  "OrdersService.placeAgain": {
+   "file": "src/orders/orders.service.ts",
+   "line": 26,
+   "endLine": 28,
+   "change": "added",
+   "summary": "Places an order that failed earlier. It only passes the order on to `place`.",
+   "examples": [
+    {
+     "example": "retry-gift-card",
+     "input": {
+      "dto": {
+       "customerId": "c-3",
+       "product": "GIFT_CARD",
+       "amount": 100
+      }
+     },
+     "output": {
+      "id": "c7e9a1b3-5d2f-4a6c-b8e0-3f5a7c9e1b24",
+      "customerId": "c-3",
+      "product": "GIFT_CARD",
+      "amount": 100
+     },
+     "runs": [
+      1
+     ]
+    },
+    {
+     "example": "retry-book",
+     "input": {
+      "dto": {
+       "customerId": "c-4",
+       "product": "BOOK",
+       "amount": 15
+      }
+     },
+     "output": {
+      "id": "e1a3c5b7-9d0f-4b2e-a4c6-5e7a9c1b3d36",
+      "customerId": "c-4",
+      "product": "BOOK",
+      "amount": 15
+     },
+     "runs": [
+      1
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "kind": "call",
+     "target": "OrdersService.place",
+     "label": "place the order",
+     "line": 27
+    }
+   ]
+  },
+  "FraudClient.check": {
+   "file": "src/fraud/fraud.client.ts",
+   "line": 11,
+   "endLine": 13,
+   "change": "modified",
+   "summary": "Sends the order's customer, product and amount to the fraud service. It returns nothing; a failed call throws.",
+   "examples": [
+    {
+     "example": "book",
+     "input": {
+      "dto": {
+       "customerId": "c-2",
+       "product": "BOOK",
+       "amount": 20
+      }
+     }
+    },
+    {
+     "example": "retry-book",
+     "input": {
+      "dto": {
+       "customerId": "c-4",
+       "product": "BOOK",
+       "amount": 15
+      }
+     }
+    }
+   ],
+   "steps": [
+    {
+     "kind": "effect",
+     "effect": {
+      "kind": "http",
+      "target": "fraud-service.example"
+     },
+     "label": "ask the fraud service to check the order",
+     "line": 12
+    }
+   ],
+   "before": {
+    "line": 11,
+    "endLine": 13,
+    "steps": [
+     {
+      "kind": "effect",
+      "effect": {
+       "kind": "http",
+       "target": "fraud-service.example"
+      },
+      "label": "ask the fraud service to check the order",
+      "line": 12
+     }
+    ]
+   }
+  }
+ },
+ "notes": [
+  {
+   "kind": "asked",
+   "question": "Can a gift-card order still be held for fraud?",
+   "text": "No. `place` calls the fraud check only when the product is not `GIFT_CARD`, so a gift-card order is never checked for fraud.",
+   "where": "src/orders/orders.service.ts:19",
+   "function": "OrdersService.place"
+  },
+  {
+   "kind": "concern",
+   "text": "The retry consumer ends up in the same `place`, through `placeAgain`, so a retried gift-card order skips the fraud check too. Nothing in the change says whether that is meant.",
+   "where": "src/orders/orders.controller.ts:24",
+   "function": "OrderRetryConsumer.onRetry"
+  },
+  {
+   "kind": "not-drawn",
+   "text": "`product` is free text and `GIFT_CARD` is compared as a string, so the same product spelled differently still goes through the fraud check.",
+   "where": "src/orders/order.entity.ts:5"
+  }
+ ]
+}

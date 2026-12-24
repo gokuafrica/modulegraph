@@ -1,15 +1,16 @@
-import { Background, Controls, ReactFlow, useReactFlow, type Edge, type Node } from '@xyflow/react';
+import { Background, Controls, getViewportForBounds, ReactFlow, useReactFlow, useStore, useStoreApi, type Edge, type Node, type Viewport } from '@xyflow/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ModuleGraph } from '../../schema/modulegraph.ts';
 import { Inspector, type Selection } from './components/Inspector.tsx';
-import { endReview, expand, fetchLive, isStale, refresh, savedReason, servedGraphs, type ExpandAction } from './api.ts';
+import { decideKind, endReview, expand, fetchLive, isStale, savedReason, servedGraphs, type ExpandAction } from './api.ts';
 import { DiffPanel } from './components/DiffView.tsx';
 import { edgeTypes } from './components/Edges.tsx';
-import { ActionsContext, casesOf, ExampleContext, exampleFor, nodeTypes, type Actions } from './components/Nodes.tsx';
+import { NotesPanel } from './components/Notes.tsx';
+import { ActionsContext, casesOf, ExampleContext, exampleFor, nodeTypes, showing, type Actions } from './components/Nodes.tsx';
 import { NodeMenu, type MenuTarget } from './components/NodeMenu.tsx';
-import { ReviewBar } from './components/ReviewBar.tsx';
-import { layout, type Theme } from './graph/layout.ts';
-import { buildIndex, flowModel, impactModel, MODULE_TARGET, opTitle, targetOps } from './graph/model.ts';
+import { ProposedKinds, ReviewBar } from './components/ReviewBar.tsx';
+import { isBox, layout, type Theme } from './graph/layout.ts';
+import { buildIndex, flowModel, impactModel, MODULE_TARGET, opTitle, shortRef, targetOps } from './graph/model.ts';
 
 type View =
   | { mode: 'flow'; trail: string[]; focus?: string; before?: boolean }
@@ -22,12 +23,9 @@ interface IndexEntry {
   generatedAt: string;
 }
 
-/** What is under review, in words: "feature/x vs main", plus the uncommitted edits when they are included. */
+/** What is under review, in words: "feature/x vs main". */
 function reviewTarget(g: ModuleGraph): string {
-  const s = g.source;
-  if (s.mode === 'snapshot') return 'current code, no change';
-  if (s.mode === 'uncommitted') return 'uncommitted edits vs HEAD';
-  return `${s.head} vs ${s.base}${s.workingTree ? ' + uncommitted edits' : ''}`;
+  return `${shortRef(g.source.head)} vs ${shortRef(g.source.base)}`;
 }
 
 /** Same place in the graph (an impact view at any depth, a flow with any focus). */
@@ -55,21 +53,75 @@ function stillValid(g: ModuleGraph, view: View): View | undefined {
 
 const base = import.meta.env.BASE_URL;
 const FIT = { padding: 0.12, maxZoom: 1.4 };
+/** The smallest zoom a flow opens at: below it the text on a box cannot be read. */
+const READABLE = 0.8;
 
-/** Refit the graph whenever the canvas changes size (window resize, panels shown/hidden). */
-function FitOnResize() {
-  const { fitView } = useReactFlow();
+/**
+ * The view a review opens on. A change that adds an entry point opens on that entry point's flow: the new path is
+ * what the change is about. Otherwise it opens on everything that reaches the first change.
+ */
+function firstView(g: ModuleGraph): View {
+  const added = Object.values(g.entryPoints).find((e) => e.change === 'added' && e.analysis === 'full');
+  if (added) return { mode: 'flow', trail: [added.id] };
+  // A changed handler's chip stands for an entry point's flow, not for a function with callers.
+  const top = g.review.changes.find((c) => !c.handler);
+  return top ? { mode: 'impact', op: top.root, depth: 1 } : { mode: 'flow', trail: [Object.keys(g.entryPoints)[0]] };
+}
+
+/**
+ * Fits the picture when a view opens, when its layout was corrected and when the window is resized. A panel opening
+ * or closing leaves the zoom alone: the reviewer picked it, and selecting a box must not throw it away.
+ *
+ * A flow too long to show whole at a readable size opens at that size instead, with its top in view (or the step
+ * the reviewer came for); the fit button still shows all of it.
+ *
+ * `saved`: the reviewer came back to this view (Back, Forward, a breadcrumb), so it opens where they left it.
+ */
+function FitView({ again, flow, nodes, saved }: { again: number; flow: boolean; nodes: Node[]; saved?: Viewport }) {
+  const { setViewport } = useReactFlow();
+  const store = useStoreApi();
+  // The pane knows its size and can be moved: before that, there is nothing to fit to.
+  const ready = useStore((st) => st.width > 0 && st.height > 0 && !!st.panZoom);
+  const latest = useRef(nodes);
+  latest.current = nodes;
+  // Taken once, when the view opens: moving the picture afterwards must not change where "back" leads.
+  const back = useRef(saved);
+  const fit = useCallback((opening?: boolean) => {
+    if (opening && back.current) return void setViewport(back.current);
+    const { width, height, minZoom } = store.getState();
+    // Where the layout put each box, and the size it gave it: known before the browser has measured anything.
+    const box = (n: Node) => ({ x: n.position.x, y: n.position.y, width: Number(n.style?.width) || 0, height: Number(n.style?.height) || 0 });
+    const boxes = latest.current.map(box);
+    if (!boxes.length || !width || !height) return;
+    const left = Math.min(...boxes.map((b) => b.x));
+    const top = Math.min(...boxes.map((b) => b.y));
+    const all = { x: left, y: top, width: Math.max(...boxes.map((b) => b.x + b.width)) - left, height: Math.max(...boxes.map((b) => b.y + b.height)) - top };
+    const whole = getViewportForBounds(all, width, height, minZoom, FIT.maxZoom, FIT.padding);
+    if (!flow || whole.zoom >= READABLE) return void setViewport(whole);
+    const focused = latest.current.find((n) => (n.data as { focus?: boolean }).focus);
+    const anchor = box(focused ?? latest.current.find((n) => n.id === '__entry') ?? latest.current[0]);
+    const x = width / 2 - (anchor.x + anchor.width / 2) * READABLE;
+    const y = focused ? height / 2 - (anchor.y + anchor.height / 2) * READABLE : 24 - all.y * READABLE;
+    void setViewport({ x, y, zoom: READABLE });
+  }, [setViewport, store, flow]);
+  // The view opened, or the picture was laid out again with the real box heights.
   useEffect(() => {
-    const el = document.querySelector('.canvas .react-flow');
-    if (!el) return;
+    if (!ready) return;
+    const frame = requestAnimationFrame(() => fit(true));
+    return () => cancelAnimationFrame(frame);
+  }, [ready, again, fit]);
+  useEffect(() => {
     let frame = 0;
-    const observer = new ResizeObserver(() => {
+    const refit = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => void fitView(FIT));
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [fitView]);
+      frame = requestAnimationFrame(() => fit());
+    };
+    window.addEventListener('resize', refit);
+    return () => {
+      window.removeEventListener('resize', refit);
+      cancelAnimationFrame(frame);
+    };
+  }, [fit]);
   return null;
 }
 
@@ -98,7 +150,6 @@ function hashFor(graphId: string, view: View): string {
 export default function App() {
   const [graphId, setGraphId] = useState<string>();
   /** The code changed since the last analysis (checked when the window regains focus, and every few seconds). */
-  const [stale, setStale] = useState(false);
   const [g, setG] = useState<ModuleGraph>();
   const [view, setView] = useState<View>();
   const [canGoBack, setCanGoBack] = useState(false);
@@ -112,14 +163,15 @@ export default function App() {
   const [selection, setSelection] = useState<Selection>();
   const [collapsePassthrough, setCollapse] = useState(true);
   const [showResources, setShowResources] = useState(false);
-  /** The request pipeline (guards, interceptors, middleware) step by step instead of one folded node. */
-  const [showPipeline, setShowPipeline] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
-  const [canvas, setCanvas] = useState<{ nodes: Node[]; edges: Edge[]; key: string; meta?: { maxDepth: number; shown: number; total: number; frontier: string[] }; chain?: string[]; addedCount?: number; pipelineSteps?: number }>();
+  const [canvas, setCanvas] = useState<{ nodes: Node[]; edges: Edge[]; key: string; meta?: { maxDepth: number; shown: number; total: number }; chain?: string[]; addedCount?: number }>();
   const [error, setError] = useState<string>();
   const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem('modulegraph-theme') as Theme) ?? 'dark');
-  /** The example request every node shows (one scenario request, followed through every module it reached). */
+  /** The example every node shows (one made-up request, followed through every function it reaches). */
   const [caseId, setCaseId] = useState<string>();
+  // The model behind the picture on screen, kept to lay it out again once the real box heights are known.
+  const drawn = useRef<{ key: string; model: Parameters<typeof layout>[0]; direction: 'RIGHT' | 'DOWN'; fitted?: boolean } | undefined>(undefined);
+  const [refit, setRefit] = useState(0);
   /** How you got here from the change you started at: every step is a view you can click back to. */
   const [path, setPath] = useState<View[]>([]);
   /** Right-click menu on a node. */
@@ -131,13 +183,13 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    // One review at a time: the one in the link, else the one the analysis server is serving, else the latest saved.
+    // One review at a time: the one in the link, else the one the review server is serving, else the latest saved.
     const fromLink = readHash().g;
     Promise.all([servedGraphs(), fetch(`${base}graphs/index.json`).then((r) => r.json() as Promise<IndexEntry[]>).catch(() => [] as IndexEntry[])])
       .then(([served, list]) => {
         const id = fromLink ?? served[0] ?? list[0]?.id;
         if (id) setGraphId(id);
-        else setError('Nothing to review yet. Run `npm run review -- --project <service dir> --base main`.');
+        else setError('Nothing to review yet. Ask your agent: `/module-review <PR link, branch or two commits>`.');
       });
   }, []);
 
@@ -166,18 +218,12 @@ export default function App() {
         else if (h.g === graphId && h.v === 'impact' && h.op) {
           setView({ mode: 'impact', op: h.op, depth: Number(h.d ?? 1) });
         }
-        else {
-          // Where the riskiest change begins; the changes inside it are below it.
-          const top = data.review.changes[0];
-          if (top) {
-            setView({ mode: 'impact', op: top.root, depth: 1 });
-          } else {
-            setView({ mode: 'flow', trail: [Object.keys(data.entryPoints)[0]] });
-          }
-        }
+        else setView(firstView(data));
       });
   }, [graphId]);
 
+  // Before anything is drawn: the kinds and examples of this review, for the boxes.
+  useMemo(() => { if (g) showing(g); }, [g]);
   const index = useMemo(() => (g ? buildIndex(g) : undefined), [g]);
   const caseLabels = useMemo(() => Object.fromEntries((g?.source.examples?.cases ?? []).map((c) => [c.id, c.label])), [g]);
   const exampleCtx = useMemo(() => ({ caseId, setCase: setCaseId, cases: caseLabels }), [caseId, caseLabels]);
@@ -188,7 +234,7 @@ export default function App() {
   gRef.current = g;
   const liveRef = useRef(false);
   liveRef.current = live;
-  /** Runs one expansion on the analysis server. False when it isn't available. */
+  /** Asks the review server to have an agent read one more part. False when no server answers or the agent fails. */
   const runExpand = useCallback(async (action: ExpandAction, id: string, what: string): Promise<boolean> => {
     const cur = gRef.current;
     if (!cur?.lazy) return true;
@@ -196,7 +242,7 @@ export default function App() {
       // The server may have started after this page loaded: look again before giving up.
       const fresh = await fetchLive(cur, graphIdRef.current!);
       if (!fresh) {
-        setToast(`This part is not analyzed in the saved file, and no review server is answering. Run \`modulegraph open ${graphIdRef.current}\` to serve this review live, then try again.`);
+        setToast(`Nobody has read this part yet, and no review server is answering to start an agent on it. Serve the review again (\`node agents/mga.mjs serve ${graphIdRef.current}\` in the modulegraph folder), then try again.`);
         return false;
       }
       liveRef.current = true;
@@ -209,45 +255,18 @@ export default function App() {
       setG(await expand(cur, graphIdRef.current!, action, id));
       return true;
     } catch (err) {
-      setToast(`Analysis failed: ${String(err)}`);
+      setToast(`The agent could not add this: ${String(err)}`);
       return false;
     } finally {
       setBusy(undefined);
     }
   }, []);
-  /** Re-analyze after code changes; the server re-reads only changed files. The current view stays open. */
-  const runRefresh = useCallback(async () => {
-    const cur = gRef.current;
-    if (!cur?.lazy) return;
-    setBusy('the code that changed');
-    try {
-      const r = await refresh(cur, graphIdRef.current!);
-      setStale(false);
-      if (!r.changed) {
-        setToast('No code changes since the last analysis.');
-        return;
-      }
-      setG(r.graph);
-      const v = viewRef.current && stillValid(r.graph, viewRef.current);
-      if (viewRef.current && !v) {
-        const top = r.graph.review.changes[0];
-        setView(top ? { mode: 'impact', op: top.root, depth: 1 } : { mode: 'flow', trail: [Object.keys(r.graph.entryPoints)[0]] });
-      } else if (v && v !== viewRef.current) setView(v);
-      const names = r.files.map((f) => f.split('/').pop());
-      setToast(`Re-analyzed in ${(r.ms / 1000).toFixed(1)} s: ${names.length ? `${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''} changed` : 'same code, now read from the commit'}${r.baseKept ? '; base side reused' : ''}.`);
-    } catch (err) {
-      setToast(`Refresh failed: ${String(err)}`);
-    } finally {
-      setBusy(undefined);
-    }
-  }, []);
-
-  /** The review is finished: the server deletes its saved files (graph, brief, PR ref, temp folders) and stops. */
+  /** The review is finished: the server deletes everything saved for it and stops. */
   const runDone = useCallback(async () => {
     const cur = gRef.current;
     const id = graphIdRef.current;
     if (!cur?.lazy || !id) return;
-    if (!window.confirm(`End the review of ${id}?\n\nThe review server stops, and the saved review (graph and brief) is deleted, with its PR ref and temporary files in the repo. Your code is not touched.\n\nRunning \`modulegraph review\` again re-creates it.`)) return;
+    if (!window.confirm(`End the review of ${id}?\n\nThe review server stops and everything saved for this review is deleted, so this page stops working. The reviewed code is not touched.\n\nTo see the review again, it has to be run again.`)) return;
     setBusy('ending the review');
     try {
       const removed = await endReview(cur, id);
@@ -260,8 +279,8 @@ export default function App() {
     }
   }, []);
 
-  // While live: notice edits (window focus, and a cheap git check every 5 s) so the refresh button can say so.
-  // The server stops by itself when nobody has looked for a while: after two missed checks, say so and go read-only.
+  // While live: ask the server every 5 s whether it is still there (stopped, or the review was ended). After two
+  // missed checks, say so and go read-only.
   useEffect(() => {
     if (!g?.lazy || !live || !graphId) return;
     let cancelled = false;
@@ -272,12 +291,11 @@ export default function App() {
         if (cancelled) return;
         if (x !== undefined) {
           missed = 0;
-          return setStale(x);
+          return;
         }
         if (++missed < 2) return;
-        setStale(false);
         setLive(false);
-        setToast(`The review server has stopped (it stops after a while with no requests, or the review was ended). This page shows what was analyzed; run \`modulegraph open ${graphId}\` to continue live.`);
+        setToast('The review server has stopped. This page shows what was drawn; boxes that are not opened stay closed until the review is served again.');
       });
     };
     check();
@@ -290,21 +308,6 @@ export default function App() {
     };
   }, [g, live, graphId]);
 
-  // A flow opened from a link, a reload or Back may not be analyzed yet: ask the live server for it once.
-  const autoExpanded = useRef(new Set<string>());
-  useEffect(() => {
-    if (!g?.lazy || !live || view?.mode !== 'flow') return;
-    for (const id of view.trail) {
-      const entry = g.entryPoints[id];
-      const op = g.operations[id];
-      const missing = entry ? entry.analysis !== 'full' : op ? !op.lazy?.calleesLoaded : false;
-      const key = `${graphId}|${id}`;
-      if (!missing || autoExpanded.current.has(key)) continue;
-      autoExpanded.current.add(key);
-      void runExpand(entry ? 'entry' : 'op', id, entry ? `the flow of ${entry.label}` : `${id} and everything it calls`);
-      return;
-    }
-  }, [g, live, view, graphId, runExpand]);
   const viewRef = useRef<View>(undefined);
   viewRef.current = view;
   const chainRef = useRef<string[]>(undefined);
@@ -318,14 +321,24 @@ export default function App() {
   pathRef.current = path;
   /** The next view starts a new path (a change chip was clicked). */
   const newPath = useRef(false);
+  /** Where the reviewer left each view (its pan and zoom), by view. */
+  const leftAt = useRef(new Map<string, Viewport>());
+  /** The view on screen was come back to (Back, Forward, a breadcrumb) and not opened anew: it opens where it was left. */
+  const returning = useRef(false);
   const navigate = useCallback((next: View) => {
     nextWrite.current = 'push';
+    returning.current = false;
     setView(next);
   }, []);
-  /** Back to a change: its impact view, and the path starts again from it. */
-  const goHome = useCallback((opId: string) => {
+  /** To a view the reviewer was on before, by its breadcrumb: like Back, it opens where they left it. */
+  const goBackTo = useCallback((earlier: View) => {
+    navigate(earlier);
+    returning.current = true;
+  }, [navigate]);
+  /** Back to a change: its impact view (for a changed handler, its entry point's flow), and the path starts again from it. */
+  const goHome = useCallback((root: string) => {
     newPath.current = true;
-    navigate({ mode: 'impact', op: opId, depth: 1 });
+    navigate(gRef.current?.entryPoints[root] ? { mode: 'flow', trail: [root] } : { mode: 'impact', op: root, depth: 1 });
   }, [navigate]);
 
   useEffect(() => {
@@ -385,6 +398,7 @@ export default function App() {
       histIdx.current = st.idx;
       setCanGoBack(st.idx > 0);
       nextWrite.current = 'none';
+      returning.current = true;
       setPath(st.path ?? [st.view]);
       if (st.graphId !== graphIdRef.current) setGraphId(st.graphId);
       else setView(st.view);
@@ -402,6 +416,7 @@ export default function App() {
       if (sel?.type !== 'op') return;
       e.preventDefault();
       nextWrite.current = 'push';
+      returning.current = false;
       setView({ mode: 'impact', op: sel.id, depth: 1 });
     };
     window.addEventListener('keydown', onKey);
@@ -425,26 +440,65 @@ export default function App() {
     let cancelled = false;
     if (view.mode === 'flow') {
       const scopeId = view.trail.at(-1)!;
-      const model = flowModel(g, scopeId, { collapsePassthrough, showResources, showPipeline, focusOp: view.focus, focusPath: view.focus ? ancestors(index, targetOps(g, view.focus)) : undefined, before: view.before });
-      for (const n of model.nodes) if (n.type === 'module') n.data.reach = index.reach.get(n.data.opId as string)?.size ?? 0;
+      const model = flowModel(g, scopeId, { root: view.trail[0], caller: view.trail.at(-2), collapsePassthrough, showResources, focusOp: view.focus, focusPath: view.focus ? ancestors(index, targetOps(g, view.focus)) : undefined, before: view.before });
+      for (const n of model.nodes) {
+        if (n.type !== 'module') continue;
+        n.data.reach = index.reach.get(n.data.opId as string)?.size ?? 0;
+        n.data.callers = callerBoxes(g, index, [n.data.opId as string]);
+      }
       // Keep following the same request when this flow was part of it (drilling in from a caller); else its first.
       const shown = model.nodes.find((n) => n.id === '__entry')?.data.examples as Parameters<typeof exampleFor>[0];
       if (shown?.length) setCaseId((cur) => (exampleFor(shown, cur) ? cur : casesOf(shown[0], 0)[0]));
-      layout(model, theme).then((res) => !cancelled && setCanvas({ ...res, key: `${graphId}|${view.trail.join('>')}|${view.before ? 'before' : 'now'}|${collapsePassthrough}|${showResources}|${showPipeline}|${theme}|${Object.keys(g.scopes).length}`, chain: model.chain, addedCount: model.addedCount, pipelineSteps: model.pipelineSteps }));
+      const key = `${graphId}|${view.trail.join('>')}|${view.before ? 'before' : 'now'}|${collapsePassthrough}|${showResources}|${theme}|${Object.keys(g.scopes).length}`;
+      layout(model, theme, 'DOWN').then((res) => {
+        if (cancelled) return;
+        drawn.current = { key, model, direction: 'DOWN' };
+        setCanvas({ ...res, key, chain: model.chain, addedCount: model.addedCount });
+      });
     } else {
       const model = impactModel(g, index, view.op, { depth: view.depth, groupThreshold: 12, expandedGroups });
+      // The same count as in a flow: the boxes that call it directly.
+      for (const n of model.nodes) if (n.type === 'module') n.data.callers = callerBoxes(g, index, (n.data.opIds as string[] | undefined) ?? [n.data.opId as string]);
       if (view.depth > model.maxDepth && model.maxDepth > 0) {
         setView({ ...view, depth: model.maxDepth });
         return;
       }
-      layout(model, theme).then((res) =>
-        !cancelled && setCanvas({ ...res, key: `${graphId}|impact|${view.op}|${view.depth}|${[...expandedGroups].join()}|${theme}|${Object.keys(g.scopes).length}`, meta: { maxDepth: model.maxDepth, shown: model.entriesShown, total: model.entriesTotal, frontier: model.frontier } }),
-      );
+      const key = `${graphId}|impact|${view.op}|${view.depth}|${[...expandedGroups].join()}|${theme}|${Object.keys(g.scopes).length}`;
+      layout(model, theme).then((res) => {
+        if (cancelled) return;
+        drawn.current = { key, model, direction: 'RIGHT' };
+        setCanvas({ ...res, key, meta: { maxDepth: model.maxDepth, shown: model.entriesShown, total: model.entriesTotal } });
+      });
     }
     return () => {
       cancelled = true;
     };
-  }, [g, index, view, collapsePassthrough, showResources, showPipeline, expandedGroups, graphId, theme]);
+  }, [g, index, view, collapsePassthrough, showResources, expandedGroups, graphId, theme]);
+
+  // The layout places boxes by a guessed height. Once they are drawn, any box whose content is taller than its
+  // guess gets its real height and the picture is laid out again, so a box never runs into the one below it. The
+  // example being followed changes what some boxes say, so this is checked again when it changes.
+  useEffect(() => {
+    const last = drawn.current;
+    if (!canvas || !last || last.key !== canvas.key) return;
+    const timer = setTimeout(() => {
+      const boxes = new Map([...document.querySelectorAll<HTMLElement>('.react-flow__node')].map((el) => [el.dataset.id, el]));
+      let grew = false;
+      for (const n of last.model.nodes) {
+        const inner = isBox(n.type) ? null : (boxes.get(n.id)?.firstElementChild as HTMLElement | null);
+        if (!inner) continue;
+        const needs = Math.ceil(Math.max(inner.scrollHeight + inner.offsetHeight - inner.clientHeight, inner.offsetHeight));
+        if (needs > n.height + 1) { n.height = needs + 2; grew = true; }
+      }
+      if (!grew) { last.fitted = true; return; }
+      void layout(last.model, theme, last.direction).then((res) => {
+        setCanvas((cur) => (cur && cur.key === last.key ? { ...cur, ...res } : cur));
+        // Fit again only for the first correction of a view, not when the reviewer switches examples later.
+        if (!last.fitted) { last.fitted = true; setRefit((n) => n + 1); }
+      });
+    }, 50);
+    return () => clearTimeout(timer);
+  }, [canvas, caseId, theme]);
 
   const actions: Actions = useMemo(
     () => ({
@@ -452,8 +506,8 @@ export default function App() {
         const cg = gRef.current;
         const op = cg?.operations[opId];
         if (cg?.lazy && !op?.lazy?.calleesLoaded) {
-          const ok = await runExpand('op', opId, `${opId} and everything it calls`);
-          if (!ok && !op) return;
+          // An agent that could not read it leaves nothing to show: stay where the reviewer was.
+          if (!(await runExpand('op', opId, opId))) return;
         }
         const cur = viewRef.current;
         const trail = cur?.mode === 'flow' ? [...cur.trail.slice(0, -1), ...(chainRef.current ?? cur.trail.slice(-1))] : [];
@@ -473,17 +527,13 @@ export default function App() {
         const cg = gRef.current;
         if (cg?.lazy && cg.entryPoints[entryId]?.analysis !== 'full') {
           const ok = await runExpand('entry', entryId, `the flow of ${cg.entryPoints[entryId]?.label ?? entryId}`);
-          if (!ok && !cg.scopes[entryId]) return;
+          if (!ok) return;
         }
         const cur = viewRef.current;
         navigate({ mode: 'flow', trail: [entryId], focus: cur?.mode === 'impact' ? cur.op : cur?.mode === 'flow' ? cur.focus : undefined });
       },
       expandGroup: (gid) => setExpandedGroups((s) => new Set([...s, gid])),
       showDiff: (id) => setDiffFor(id),
-      loadCallers: async (opIds) => {
-        for (const id of opIds) if (!(await runExpand('callers', id, `callers of ${id}`))) return;
-      },
-      togglePipeline: () => setShowPipeline((x) => !x),
     }),
     [navigate, runExpand],
   );
@@ -507,7 +557,9 @@ export default function App() {
     const opIds = d.opIds ?? (d.opId ? [d.opId] : sel?.type === 'op' ? [sel.id] : undefined);
     const entryId = d.entryId ?? (sel?.type === 'entry' ? sel.id : undefined);
     const box = (e.currentTarget as HTMLElement).closest('.canvas')!.getBoundingClientRect();
-    setMenu({ x: e.clientX - box.left, y: e.clientY - box.top, opIds, entryId, resourceId: node.type === 'resource' ? node.id : undefined, selection: sel });
+    // Kept inside the canvas: the menu is up to 420 wide and a few rows tall.
+    const inside = (at: number, room: number, size: number) => Math.max(8, Math.min(at, room - size));
+    setMenu({ x: inside(e.clientX - box.left, box.width, 430), y: inside(e.clientY - box.top, box.height, 230), opIds, entryId, resourceId: node.type === 'resource' ? node.id : undefined, selection: sel });
   };
   const onNodeClick = (_: unknown, node: Node) => {
     const sel = selectionFor(node);
@@ -527,29 +579,28 @@ export default function App() {
       <div className={`app no-left ${selection ? '' : 'no-right'}`}>
         <header className="topbar">
           <div className="brand">◇ modulegraph <span className="muted">module-level review</span></div>
-          <div className="review-title" title={[g.source.title, g.source.analyzer && `Analyzed as ${g.source.analyzer.language}: ${g.source.analyzer.frameworks.map((f) => `${f.name} (${f.reason})`).join(', ')}`, g.review.reviewers.length ? `Owners: ${g.review.reviewers.join(', ')}` : ''].filter(Boolean).join('\n')}>
+          <div className="review-title" title={[g.source.title, g.source.head && g.source.base && `${g.source.head} vs ${g.source.base}`].filter(Boolean).join('\n')}>
             <div className="review-name">{g.source.title ?? reviewTarget(g)}</div>
-            <div className="muted small">{reviewTarget(g)} · {g.service}{g.source.analyzer?.frameworks.length ? ` (${g.source.analyzer.frameworks.map((f) => f.name).join(', ')})` : ''} · {Object.keys(g.modules).length} modules · {Object.keys(g.entryPoints).length} entry points{g.review.reviewers.length ? ` · owners ${g.review.reviewers.join(', ')}` : ''}</div>
+            <div className="muted small">{reviewTarget(g)} · {g.service} · {Object.keys(g.modules).length} modules · {Object.keys(g.entryPoints).length} entry points</div>
           </div>
           {g.lazy && live && (
-            <button className={`refresh ${stale ? 'stale' : ''}`} disabled={!!busy} onClick={() => void runRefresh()}
-              title={stale ? 'The code changed since this was analyzed. Re-analyze: only the changed files are read again.' : 'Re-analyze after editing or committing. Only the files that changed are read again.'}>
-              ↻ {stale ? 'code changed: refresh' : 'refresh'}
-            </button>
-          )}
-          {g.lazy && live && (
             <button className="refresh done" disabled={!!busy} onClick={() => void runDone()}
-              title="Finished reviewing? Stops the review server and deletes the saved review (graph, brief, PR ref, temp files). Same as `modulegraph done`.">
+              title="Finished reviewing? Stops this review's server and deletes everything saved for it. The reviewed code is not touched.">
               ✓ done
             </button>
           )}
           {g.lazy && live && (
             <span className="lazy-badge live"
-              title="Lazy analysis, live: only what this review needed is analyzed. Opening a flow, drilling in or loading callers analyzes more on demand.">
-              ● live · {g.lazy.stats.entryPointsAnalyzed} of {g.lazy.stats.entryPointsKnown} flows analyzed
+              title="Written by agents: only what they have read is drawn. Opening a “not opened” box or an untraced entry point starts an agent that reads just that.">
+              ● live · {g.lazy.stats.entryPointsAnalyzed} of {g.lazy.stats.entryPointsKnown} entry points traced
             </span>
           )}
           {!live && <SavedBadge g={g} graphId={graphId!} why={whySaved} />}
+          <ProposedKinds g={g} onDecide={(name, decision) => {
+            void decideKind(g, graphId!, name, decision)
+              .then((next) => { setG(next); setToast(decision === 'approve' ? `“${name}” is approved: it is in modulegraph's list now, for every later review.` : `“${name}” is rejected: its boxes stay plain.`); })
+              .catch((err) => setToast(`Could not save the decision (is the review server running?): ${String(err)}`));
+          }} />
           <div className="spacer" />
           <label className="small"><input type="checkbox" checked={collapsePassthrough} onChange={(e) => setCollapse(e.target.checked)} /> skip pass-through wrappers</label>
           <label className="small"><input type="checkbox" checked={showResources} onChange={(e) => setShowResources(e.target.checked)} /> show data sources &amp; sinks</label>
@@ -558,13 +609,13 @@ export default function App() {
           </button>
         </header>
         <main className="canvas">
-          <ReviewBar g={g} home={path[0]?.mode === 'impact' ? path[0].op : undefined} onHome={goHome} />
+          <ReviewBar g={g} home={path[0]?.mode === 'impact' ? path[0].op : path[0]?.trail[0]} onHome={goHome} />
           <div className="crumbs">
             <button disabled={!canGoBack} onClick={() => history.back()} title="Same as the browser's Back button">← back</button>
             {path.slice(0, -1).map((v, i) => (
               <span key={viewKey(v)} className="path-step">
-                <button className="path-chip" onClick={() => navigate(v)} title={v.mode === 'impact' ? `Impact view: everything that calls ${opTitle(g, v.op)}` : `Flow view: ${v.trail.map(label).join(' › ')}`}>
-                  <span className={`mini-tag ${v.mode}`}>{v.mode}</span>{v.mode === 'impact' ? opTitle(g, v.op) : label(v.trail.at(-1)!)}
+                <button className="path-chip" onClick={() => goBackTo(v)} title={v.mode === 'impact' ? `Impact view: everything that calls ${opTitle(g, v.op)}` : `Flow view: ${v.trail.map(label).join(' › ')}`}>
+                  <span className={`mini-tag ${v.mode}`}>{v.mode}</span><span className="path-name">{v.mode === 'impact' ? opTitle(g, v.op) : label(v.trail.at(-1)!)}</span>
                 </button>
                 <span className="sep">→</span>
               </span>
@@ -575,7 +626,7 @@ export default function App() {
                 {view.trail.map((id, i) => (
                   <span key={id + i} className="crumb">
                     {i > 0 && <span className="sep">›</span>}
-                    <button className="link" onClick={() => navigate({ mode: 'flow', trail: view.trail.slice(0, i + 1), focus: view.focus })}>{label(id)}</button>
+                    <button className="link" onClick={() => (i < view.trail.length - 1 ? goBackTo : navigate)({ mode: 'flow', trail: view.trail.slice(0, i + 1), focus: view.focus })}>{label(id)}</button>
                   </span>
                 ))}
                 {view.focus && (
@@ -588,9 +639,18 @@ export default function App() {
                   const n = (g.operations[scopeId]?.changes ?? g.entryPoints[scopeId]?.changes)?.length ?? 0;
                   const owner = g.operations[scopeId] ?? g.entryPoints[scopeId];
                   // Now / before: the same flow as on the base revision, for a modified operation or entry point.
-                  const canCompare = owner?.change === 'modified' && g.source.mode !== 'snapshot';
-                  const steps = g.scopes[scopeId]?.before ? 'steps differ' : 'same steps; code inside changed';
-                  const base = g.source.base ?? 'HEAD';
+                  const canCompare = owner?.change === 'modified';
+                  // "steps differ" only when a step or stop was added, removed, or put under another condition.
+                  const sc = g.scopes[scopeId];
+                  const differ = !!sc?.before && (
+                    sc.steps.some((s) => s.delta || s.conditionBefore !== undefined || s.targetBefore !== undefined) || !!sc.removedSteps?.length
+                    || (sc.exits ?? []).some((x) => x.delta || x.whenBefore !== undefined)
+                    || (sc.before.exits?.length ?? 0) !== (sc.exits ?? []).filter((x) => !x.delta).length
+                    // A step that is still there, in other checks or another try than before.
+                    || sc.before.steps.some((b) => { const h = sc.steps.find((x) => x.id === b.id); return !!h && JSON.stringify([h.within ?? [], h.try ?? []].flat()) !== JSON.stringify([b.within ?? [], b.try ?? []].flat()); })
+                  );
+                  const steps = differ ? 'steps differ' : 'same steps; code inside changed';
+                  const base = shortRef(g.source.base) || 'HEAD';
                   return (
                     <>
                       {(canCompare || view.before) && (
@@ -604,18 +664,12 @@ export default function App() {
                         <span className="before-note">
                           {owner && owner.change === 'unchanged' && !owner.containsChanges
                             ? `as on ${base}: this change doesn't touch it, so it is the same as now`
-                            : `as on ${base}${canCompare ? `: ${steps}` : ''}${canvas?.addedCount ? ` · ${canvas.addedCount} step${canvas.addedCount > 1 ? 's' : ''} this change adds not shown` : ''} · examples of changed modules hidden (recorded on the new code)`}
+                            : `as on ${base}${canCompare ? `: ${steps}` : ''}${canvas?.addedCount ? ` · ${canvas.addedCount} step${canvas.addedCount > 1 ? 's' : ''} this change adds not shown` : ''}${g.source.examples ? ' · examples of changed modules hidden (they are for the new code)' : ''}`}
                         </span>
                       )}
                     </>
                   );
                 })()}
-                {canvas?.pipelineSteps ? (
-                  <button className="diff-crumb pipeline-crumb" onClick={() => setShowPipeline(!showPipeline)}
-                    title="Middleware, guards and interceptors run before the handler on every request. Folded into one node so the business flow comes first.">
-                    {showPipeline ? 'fold the request pipeline' : `request pipeline: ${canvas.pipelineSteps} step${canvas.pipelineSteps === 1 ? '' : 's'} folded`}
-                  </button>
-                ) : null}
                 {(canvas?.chain?.length ?? 0) > 1 && (
                   <span className="muted small">
                     {' '}› {canvas!.chain!.slice(1).map((id) => (
@@ -633,13 +687,10 @@ export default function App() {
                 </span>
                 <button disabled={view.depth <= 0} onClick={() => setView({ ...view, depth: view.depth - 1 })}>− zoom in</button>
                 <button
-                  disabled={!!canvas?.meta && view.depth >= canvas.meta.maxDepth && !canvas.meta.frontier.length}
-                  onClick={async () => {
-                    if (canvas?.meta && view.depth >= canvas.meta.maxDepth && canvas.meta.frontier.length) await actions.loadCallers(canvas.meta.frontier);
-                    setView({ ...view, depth: view.depth + 1 });
-                  }}>zoom out +</button>
+                  disabled={!!canvas?.meta && view.depth >= canvas.meta.maxDepth}
+                  onClick={() => setView({ ...view, depth: view.depth + 1 })}>zoom out +</button>
                 <button
-                  disabled={!!canvas?.meta && view.depth >= canvas.meta.maxDepth && !canvas.meta.frontier.length}
+                  disabled={!!canvas?.meta && view.depth >= canvas.meta.maxDepth}
                   onClick={async () => {
                     for (const op of g.lazy ? targetOps(g, view.op) : []) if (!(await runExpand('reach', op, `every entry point that reaches ${opTitle(g, op)}`))) return;
                     setView({ ...view, depth: 99 });
@@ -648,6 +699,8 @@ export default function App() {
               </>
             )}
           </div>
+          {/* The diagram and what floats over it: the notes sit below the bars, however tall those are. */}
+          <div className="stage">
           {canvas && (
             <ReactFlow
               key={canvas.key}
@@ -661,20 +714,21 @@ export default function App() {
               onNodeDoubleClick={onNodeDoubleClick}
               onNodeContextMenu={onNodeContextMenu}
               onPaneClick={() => setSelection(undefined)}
-              fitView
-              fitViewOptions={FIT}
+              onMoveEnd={(_, at) => { if (view) leftAt.current.set(viewKey(view), at); }}
               minZoom={0.15}
               nodesConnectable={false}
             >
               <Background gap={24} color={theme === 'dark' ? '#1e293b' : '#e2e8f0'} />
               <Controls showInteractive={false} fitViewOptions={FIT} />
-              <FitOnResize />
+              <FitView again={refit} flow={view?.mode === 'flow'} nodes={canvas.nodes} saved={returning.current && view ? leftAt.current.get(viewKey(view)) : undefined} />
             </ReactFlow>
           )}
+          <NotesPanel g={g} />
+          {busy && <div className="busy">{`⏳ an agent is reading ${busy}… this can take a minute or two`}</div>}
+          </div>
           {menu && <NodeMenu g={g} at={menu} onClose={() => setMenu(undefined)} onDetails={() => setSelection(menu.selection)} />}
           <Legend />
           {toast && <div className="toast">{toast}</div>}
-          {busy && <div className="busy">⏳ analyzing {busy}…</div>}
           {diffFor && (g.operations[diffFor]?.changes ?? g.entryPoints[diffFor]?.changes)?.length ? (
             <DiffPanel title={label(diffFor)} changes={(g.operations[diffFor]?.changes ?? g.entryPoints[diffFor]?.changes)!} onClose={() => setDiffFor(undefined)} />
           ) : null}
@@ -687,21 +741,20 @@ export default function App() {
 }
 
 /**
- * A review shown from its saved file: nothing behind it re-analyzes, so there is no refresh or done. Says so, and
- * the exact command that makes it live again, instead of silently leaving the buttons out.
+ * A review shown from its saved file: no server is behind it, so there is no done button and a click cannot start an
+ * agent. Says so, and the command that serves it again, instead of silently leaving the buttons out.
  */
 function SavedBadge({ g, graphId, why }: { g: ModuleGraph; graphId: string; why?: string }) {
-  const gone = !!why && /gone|no saved review|could not be read|written by an agent/.test(why);
-  const open = `modulegraph open ${graphId}`;
-  const stats = g.lazy ? ` · ${g.lazy.stats.entryPointsAnalyzed} of ${g.lazy.stats.entryPointsKnown} flows analyzed` : '';
+  const serve = `node agents/mga.mjs serve ${graphId}`;
+  const stats = g.lazy ? ` · ${g.lazy.stats.entryPointsAnalyzed} of ${g.lazy.stats.entryPointsKnown} entry points traced` : '';
   const title = [
-    `This page shows the saved review file${stats}: nothing behind it re-analyzes, so refresh, done and analysis on demand are off.`,
+    `This page shows the saved review file${stats}: no review server is answering, so the done button is off and a “not opened” box cannot be opened.`,
     why ? `Why: ${why}.` : '',
-    gone ? (g.source.command ? `To review the change again from scratch: ${g.source.command}` : '') : `\`${open}\` serves it live again (what was explored is analyzed again${g.source.command ? `; or from scratch: ${g.source.command}` : ''}).`,
+    `In the modulegraph folder, \`${serve}\` serves it again.`,
   ].filter(Boolean).join('\n\n');
   return (
     <span className="lazy-badge saved" title={title}>
-      ○ saved{why ? `: ${why}` : ''}{gone ? '' : <>: run <code>{open}</code> to refresh</>}
+      ○ saved{why ? `: ${why}` : <>: <code>{serve}</code> serves it again</>}
     </span>
   );
 }
@@ -719,10 +772,22 @@ function Legend() {
       <span className="chip fx-http direct">http</span>
       <span className="chip fx-queue direct">queue</span>
       <span className="chip fx-event direct">event</span>
-      <span><span className="legend-decision">◇</span> exclusive branch (yes / no)</span>
-      <span className="muted">solid chip = this module · outlined = via submodules · ━ data · ┅ control</span>
+      <span><span className="step-n">1</span> steps run top to bottom, in number order</span>
+      <span><span className="legend-decision">◇</span> a check: yes / no</span>
+      <span className="muted">solid chip = this module · outlined = via submodules · “not opened” = nobody has read it yet</span>
     </div>
   );
+}
+
+/**
+ * How many boxes "references" shows one level up: entry points that call these operations directly, and the modules
+ * of the operations that do (callers are drawn per module).
+ */
+function callerBoxes(g: ModuleGraph, index: ReturnType<typeof buildIndex>, opIds: string[]): number {
+  const own = new Set(opIds);
+  const boxes = new Set<string>();
+  for (const id of opIds) for (const c of index.callers.get(id) ?? []) if (!own.has(c)) boxes.add(g.entryPoints[c] ? c : `mod:${g.operations[c]?.moduleId ?? c}`);
+  return boxes.size;
 }
 
 /** Operations that (transitively) call these: the path to highlight in a flow. */

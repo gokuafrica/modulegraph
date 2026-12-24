@@ -1,10 +1,10 @@
 # Installing modulegraph
 
 Written so a coding agent can do it end to end; a person can follow the same steps. If you are an agent that was
-pointed at this file: do steps 1–4, then tell the user what step 5 says.
+pointed at this file: do steps 1–3, then tell the user what step 5 says.
 
 **Needs:** Node.js 20.19+ or 22.12+ (22 LTS or newer recommended), git, and npm (comes with Node). `gh` (GitHub CLI)
-only for reviewing PRs by number. Windows, macOS and Linux. On macOS, git comes with the Command Line Tools
+for reviewing a PR by link or number. Windows, macOS and Linux. On macOS, git comes with the Command Line Tools
 (`xcode-select --install`) or Homebrew (`brew install git`).
 
 ## 1. Get the code
@@ -25,94 +25,65 @@ cd ~/modulegraph
 npm run setup
 ```
 
+In Windows PowerShell, `npm` may be refused with "running scripts is disabled on this system". Run
+`node scripts/setup.mjs` instead: it is the same thing.
+
 It takes a minute or two the first time and ends with `modulegraph is ready.` It:
-- installs the dependencies (and, with `npm ci`, those of the standalone demo service) and builds the review UI;
-- creates local branches for the demo changes (the list is `scripts/demo-branches.json`);
-- creates `~/.modulegraph/` (`configs/` for your services' profiles, `reviews/` for review output). It is private
-  to the machine and not part of the repo;
+- installs the dependencies and builds the review page;
+- creates `~/.modulegraph/`, where reviews are kept. It is private to the machine and not part of the repo;
 - installs the **module-review** skill for Claude Code in every project (`~/.claude/skills/module-review/`) and
   writes the same procedure to `~/.modulegraph/module-review.md` for other agents;
-- analyzes a bundled demo change to check that everything works.
+- checks that the tool starts.
 
 If it fails, the last lines say why. The usual cause is an old Node version.
 
 Re-running it is safe, and `git pull` followed by `npm run setup` is how you update. An existing
-`~/.claude/skills/module-review` that setup did not create is left alone (`npm run setup -- --force-skill`
-replaces it); `--no-skill` skips the skill entirely.
+`~/.claude/skills/module-review` that setup did not create is left alone (`node scripts/setup.mjs --force-skill`
+replaces it); `node scripts/setup.mjs --no-skill` skips the skill entirely.
 
 ## 3. Other agents (skip for Claude Code)
 
-Claude Code finds the skill by itself. Any other agent needs one line in its standing instructions. **Ask the user
-before editing their agent's global instruction file.**
+Claude Code has the skill as the `/module-review` command. Any other agent needs one line in its standing
+instructions. **Ask the user before editing their agent's global instruction file.**
 
-> For module-level review of a change (a PR, a branch or uncommitted work, "at module level" or "as a graph"),
-> follow `~/.modulegraph/module-review.md`.
+> When I name the module-review skill (for example "module-review PR 123"), follow
+> `~/.modulegraph/module-review.md`. Do not use it for a review request that does not name it.
 
 Where that line goes: Codex, `~/.codex/AGENTS.md`; Cursor, a User Rule in its settings; Gemini CLI,
 `~/.gemini/GEMINI.md`; others, wherever they read standing instructions. Write the full path, with the home folder
 spelled out.
 
-## 4. Optional: a `modulegraph` command
-
-Setup doesn't change your PATH. The command is `node ~/modulegraph/bin/modulegraph.mjs`; to type `modulegraph`
-instead, add an alias:
+## 4. Check it (optional)
 
 ```bash
-# bash / zsh (~/.bashrc or ~/.zshrc)
-alias modulegraph='node ~/modulegraph/bin/modulegraph.mjs'
+cd ~/modulegraph
+npm run check:page
 ```
 
-```powershell
-# PowerShell ($PROFILE)
-function modulegraph { node "$HOME\modulegraph\bin\modulegraph.mjs" @args }
-```
+It builds a small made-up review and opens every view of it in a headless browser (your installed Edge or Chrome;
+it says "skipped" when there is none). It takes about a minute and ends with `the page checks pass`.
 
 ## 5. Using it
 
-In any repository with a TypeScript service:
+- **Name the skill**: `/module-review <PR link>`, `/module-review branch feature/gift-cards in the orders repo`,
+  and add anything you want checked, in your own words. The skill is explicit: it starts only when you name it,
+  not because you asked for a review. It starts a few agents that read the code and draw the review, and
+  gives you a link. This works in a repository of any language, on committed code. How it works:
+  [agents/README.md](agents/README.md).
+- **Several reviews at once**: start each in its own thread. Each review gets its own link, on its own port.
+- **Finished with a review**: click **✓ done** on its page. Its server stops and everything saved for it is
+  deleted. Until you do, the server keeps running and the review stays in `~/.modulegraph/reviews/`.
 
-- **Ask the agent**: "review my branch at module level", "what does PR 123 affect?", "review my uncommitted
-  changes as a graph". It runs the analyzer, reads the facts, writes a short brief and gives you a link.
-- **Or look yourself**: in the service folder (the one with `package.json`), run `modulegraph review`. Your branch,
-  committed and uncommitted, is compared with the repo's default branch, and the review opens in the browser.
-  Edit code and click refresh in the review to see the change. `modulegraph review --head <branch>` reviews another
-  branch without checking it out, `--pr <n>` a GitHub PR, `--uncommitted` only what isn't committed.
-- `modulegraph open <id>` shows a saved review, live again while its code is on this machine; `modulegraph help` lists every option.
-- **Finishing.** A review server stops by itself after 30 minutes with no requests (`--idle <minutes>`), or with
-  `modulegraph stop`. Saved reviews stay in `~/.modulegraph/reviews/` (with your service's code in them) until you
-  remove them: `modulegraph done <id>` (or the review page's **✓ done** button) removes one review, its PR ref and
-  temp files; `modulegraph clean` removes reviews older than 14 days (`--older-than <days>`, `--dry-run` to see
-  the list first).
+**What stays on your machine.** The tool itself uploads nothing: the reviewed repo is read through git, the review
+is a file in `~/.modulegraph/reviews/`, and the review server only accepts connections from this machine. The
+agents that read the code are your own coding agent, so the code goes wherever that agent normally sends what it
+reads. `gh` is used to look up a PR's commits when you give a PR.
 
-**First review of a service.** NestJS, Express, Fastify, KafkaJS, BullMQ, node-cron, TypeORM, Prisma, Mongoose,
-axios and fetch are recognised from `package.json`, so many services need nothing more. When a service uses
-in-house platform code (its own DB client or message bus), the agent writes a profile for it in
-`~/.modulegraph/configs/<service>/`, outside your repo. Your code is never modified.
-
-**Teams.** Profiles are small JSON files. To share them, keep `~/.modulegraph/configs/` in a private git repository
-of your own (clone it into that path), or point `MODULEGRAPH_HOME` at a shared folder.
-
-**What stays on your machine.** Everything. The analyzer reads your repo through git and never uploads code or
-reviews anywhere; the review server only accepts connections from this machine. Only `--pr` talks to GitHub,
-through `gh`, to fetch the PR. A profile's optional `scenario.ts` runs your service's code locally to record example
-calls, so only write one for code you trust, against test data.
-
-**Try the demo first** (no repository of your own needed): `cd ~/modulegraph && npm run live`, then open
-http://127.0.0.1:5174.
+**The reviewed code is never modified.** A review reads it through git only. The one thing it may do in that repo
+is `git fetch`, when a commit is missing.
 
 ## Uninstalling
 
-First, while modulegraph is still there, stop its servers and remove what it left in your repositories (the
-`refs/modulegraph/*` refs `--pr` fetched, and `.modulegraph-tmp/` folders and git worktrees of runs that were
-killed). `--older-than 0` also deletes every saved review; leave it out to keep them:
-
-```bash
-node ~/modulegraph/bin/modulegraph.mjs stop
-node ~/modulegraph/bin/modulegraph.mjs clean --older-than 0 --dry-run    # see the list first
-node ~/modulegraph/bin/modulegraph.mjs clean --older-than 0
-```
-
-Then delete `~/modulegraph`, `~/.modulegraph` (your profiles and reviews: keep it if you might come back) and
-`~/.claude/skills/module-review`, and remove the line from step 3 if you added it. `tsx` (which runs the
-analyzer) keeps a compile cache in the OS temp folder (`tsx-*` in `/tmp`, `$TMPDIR` or `%TEMP%`); delete it too
-if you like, it is only a cache.
+Click **✓ done** on any review that is still open (or stop its server with Ctrl+C). Then delete `~/modulegraph`,
+`~/.modulegraph` (your reviews and settings) and `~/.claude/skills/module-review`, and remove the line from step 3
+if you added it.

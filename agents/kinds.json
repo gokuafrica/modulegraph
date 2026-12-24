@@ -1,0 +1,25 @@
+{
+  "effects": {
+    "db.read": { "label": "DB read", "means": "reads rows from a database table; target = the table" },
+    "db.write": { "label": "DB write", "means": "inserts, updates or deletes rows in a database table; target = the table" },
+    "outbox": { "label": "outbox", "means": "writes an event to an outbox table, to be published later; target = the event type" },
+    "kafka": { "label": "Kafka", "means": "publishes a message to a Kafka topic; target = the topic" },
+    "http": { "label": "HTTP", "means": "calls another service over HTTP; target = the host" },
+    "queue": { "label": "queue", "means": "puts a job on a background queue; target = the queue" },
+    "event": { "label": "in-process event", "means": "emits an event that listeners in the same service handle; target = the event name" },
+    "metric": { "label": "metric", "means": "records a counter, gauge or timer; target = the metric name" },
+    "log": { "label": "log", "means": "writes a log line that matters to the reviewer (an error or audit line); target = the logger" },
+    "cache": { "label": "in-memory cache", "means": "reads or writes a cache inside the process; target = the cache" },
+    "storage": { "label": "file storage", "icon": "▤", "means": "reads or writes a file in file or object storage (a bucket, a disk folder); target = the bucket or folder" }
+  },
+  "entryPoints": {
+    "api": { "label": "REST", "means": "an HTTP route" },
+    "grpc": { "label": "gRPC", "means": "a gRPC method" },
+    "consumer": { "label": "Kafka consumer", "means": "a subscription to a message topic" },
+    "cron": { "label": "cron", "means": "a job that runs on a schedule" },
+    "queue": { "label": "queue worker", "means": "a worker that takes jobs from a background queue" },
+    "event": { "label": "event listener", "means": "a listener for an event emitted inside the same service" },
+    "job": { "label": "job", "means": "a one-off or command-line job" }
+  },
+  "rejected": {}
+}

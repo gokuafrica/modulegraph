@@ -1,35 +1,24 @@
 {
   "name": "modulegraph",
   "version": "0.4.0",
-  "description": "Module-level code review: turns a PR, branch or uncommitted change into an interactive graph of entry point \u2192 modules \u2192 exit, plus a brief for agents.",
+  "description": "Module-level code review: agents read a PR or branch and draw, for each entry point, the path down to the change as an interactive diagram.",
   "private": true,
   "license": "MIT",
   "type": "module",
   "engines": {
     "node": "^20.19.0 || >=22.12.0"
   },
-  "bin": {
-    "modulegraph": "bin/modulegraph.mjs"
-  },
   "workspaces": [
-    "sample-service",
-    "sample-nest-service",
-    "sample-birth-service",
-    "fixtures/frameworks",
-    "fixtures/frameworks/nest",
-    "analyzer",
     "ui"
   ],
   "scripts": {
     "setup": "node scripts/setup.mjs",
-    "analyze": "npm run analyze --workspace analyzer --",
-    "review": "npm run analyze --workspace analyzer -- --lazy --serve",
     "dev": "npm run dev --workspace ui",
-    "demo": "npm run demo --workspace analyzer && npm run dev --workspace ui",
-    "live": "npm run live --workspace analyzer --",
-    "check": "npm run typecheck --workspaces --if-present && npm run typecheck --prefix sample-legacy-nest-service",
-    "test": "npm test --workspace analyzer",
-    "accept:r3": "node acceptance/run.mjs 3",
-    "accept:r4": "node acceptance/run.mjs 4"
+    "check": "npm run typecheck --workspace ui",
+    "check:page": "node agents/checks/page-check.mjs",
+    "test": "npm run check && npm run check:page"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.1"
   }
 }

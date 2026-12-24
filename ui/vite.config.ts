@@ -4,29 +4,21 @@ import { join, resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
 
-/** Reviews of your own services are written to ~/.modulegraph/reviews (MODULEGRAPH_HOME moves it), not into this repo. */
+/** Reviews are written to ~/.modulegraph/reviews (MODULEGRAPH_HOME moves it), not into this repo. */
 const reviewsDir = join(resolve(process.env.MODULEGRAPH_HOME ?? join(homedir(), '.modulegraph')), 'reviews');
 
-/** Dev server: /graphs/* from your reviews folder first, then the demos in public/graphs; index.json lists both. */
+/** Dev server (`npm run dev`): /graphs/* comes from your reviews folder, as it does from `mga serve`. */
 function userReviews(): Plugin {
   return {
     name: 'modulegraph-user-reviews',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const name = /^\/graphs\/([^/?#]+)/.exec(req.url ?? '')?.[1];
-        if (!name) return next();
-        const read = (dir: string) => (existsSync(join(dir, name)) ? readFileSync(join(dir, name), 'utf8') : undefined);
-        if (name === 'index.json') {
-          const lists = [read(reviewsDir), read(join(__dirname, 'public/graphs'))].map((t) => (t ? (JSON.parse(t) as { id: string }[]) : []));
-          // A demo explored live (npm run live) has a copy in your reviews too: list it once, yours first.
-          const entries = lists.flat().filter((e, i, all) => all.findIndex((x) => x.id === e.id) === i);
-          res.setHeader('content-type', 'application/json');
-          return res.end(JSON.stringify(entries));
-        }
-        const own = name.includes('..') ? undefined : read(reviewsDir);
-        if (own === undefined) return next();
+        if (!name || name.includes('..')) return next();
+        const file = join(reviewsDir, name);
+        if (!existsSync(file)) return next();
         res.setHeader('content-type', name.endsWith('.json') ? 'application/json' : 'text/plain; charset=utf-8');
-        res.end(own);
+        res.end(readFileSync(file, 'utf8'));
       });
     },
   };
@@ -38,6 +30,6 @@ const poll = !!process.env.MODULEGRAPH_POLL || /onedrive|dropbox|google ?drive|[
 
 export default defineConfig({
   plugins: [react(), userReviews()],
-  // /api goes to the live analysis server (`modulegraph review`), when one is running.
-  server: { fs: { allow: ['..'] }, watch: poll ? { usePolling: true, interval: 300 } : undefined, proxy: { '/api': 'http://127.0.0.1:5174' } },
+  // /api goes to a review server (`mga serve <id>`, port 5199 unless it was given another), when one is running.
+  server: { fs: { allow: ['..'] }, watch: poll ? { usePolling: true, interval: 300 } : undefined, proxy: { '/api': `http://127.0.0.1:${process.env.MODULEGRAPH_PORT ?? 5199}` } },
 });
