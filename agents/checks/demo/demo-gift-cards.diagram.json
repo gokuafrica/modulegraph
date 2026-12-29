@@ -256,8 +256,8 @@
   "BundlesController.create": {
    "file": "src/orders/bundles.controller.ts",
    "line": 11,
-   "endLine": 15,
-   "summary": "Places two orders: the book from the request body, and a bookmark for the same customer.",
+   "endLine": 16,
+   "summary": "Places two orders: the book from the request body, and a bookmark for the same customer. Then has the bundle as a whole checked for fraud.",
    "examples": [
     {
      "example": "bundle",
@@ -284,7 +284,8 @@
      ],
      "runs": [
       1,
-      2
+      2,
+      3
      ]
     }
    ],
@@ -300,6 +301,12 @@
      "target": "OrdersService.place",
      "label": "place the order for the bookmark",
      "line": 13
+    },
+    {
+     "kind": "call",
+     "target": "OrdersService.checkBundle",
+     "label": "check the bundle for fraud",
+     "line": 14
     }
    ]
   },
@@ -551,6 +558,32 @@
     }
    ]
   },
+  "OrdersService.checkBundle": {
+   "file": "src/orders/orders.service.ts",
+   "line": 31,
+   "endLine": 33,
+   "summary": "Has the fraud service check a bundle as one order, with the product `BUNDLE` and the amount of the whole bundle.",
+   "examples": [
+    {
+     "example": "bundle",
+     "input": {
+      "customerId": "c-6",
+      "amount": 32
+     },
+     "runs": [
+      1
+     ]
+    }
+   ],
+   "steps": [
+    {
+     "kind": "call",
+     "target": "FraudClient.check",
+     "label": "check the bundle for fraud",
+     "line": 32
+    }
+   ]
+  },
   "FraudClient.check": {
    "file": "src/fraud/fraud.client.ts",
    "line": 11,
@@ -580,11 +613,23 @@
     },
     {
      "example": "bundle",
+     "calledBy": "OrdersService.place",
      "input": {
       "dto": {
        "customerId": "c-6",
        "product": "BOOK",
        "amount": 30
+      }
+     }
+    },
+    {
+     "example": "bundle",
+     "calledBy": "OrdersService.checkBundle",
+     "input": {
+      "dto": {
+       "customerId": "c-6",
+       "product": "BUNDLE",
+       "amount": 32
       }
      }
     }

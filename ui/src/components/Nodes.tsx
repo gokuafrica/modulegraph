@@ -25,7 +25,7 @@ export const ActionsContext = createContext<Actions>(null!);
 export const ExampleContext = createContext<{ caseId?: string; setCase: (id: string) => void; cases: Record<string, string> }>({ setCase: () => {}, cases: {} });
 
 /** The requests an example happened in. Graphs recorded before cases existed: one per example position. */
-/** A long CamelCase name (`ShipmentPlanningCoordinator`) may wrap between its words, never inside one. */
+/** A long name (`ShipmentPlanningCoordinator`, `.planNextShipment()`) may wrap between its words, never inside one. */
 export function breakable(name: string): ReactNode[] {
   return name.split(/(?=[A-Z][a-z])/).flatMap((part, i) => (i ? [<wbr key={i} />, part] : [part]));
 }
@@ -283,11 +283,11 @@ export function ModuleNode({ data, selected }: NodeProps) {
           {d.ops ? (
             <div className="module-op">
               {d.ops.map((name, i) => (
-                <button key={name} className="link op-link nodrag" title="drill in" onClick={(e) => { e.stopPropagation(); actions.drill(d.opIds![i]); }}>.{name}()</button>
+                <button key={name} className="link op-link nodrag" title="drill in" onClick={(e) => { e.stopPropagation(); actions.drill(d.opIds![i]); }}>{breakable(`.${name}()`)}</button>
               ))}
             </div>
           ) : (
-            <div className="module-op">.{d.operation}()</div>
+            <div className="module-op">{breakable(`.${d.operation}()`)}</div>
           )}
         </div>
         <ChangeBadge change={d.change} containsChanges={inside} />

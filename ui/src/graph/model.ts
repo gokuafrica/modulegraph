@@ -1140,11 +1140,9 @@ export function impactModel(g: ModuleGraph, index: CallerIndex, opId: string, op
     });
   }
 
-  // Callers are shown per module (reviewers think in modules); the focus operation stays on its own.
-  const nodeOf = (id: string) =>
-    g.entryPoints[id] ? groupFor.get(id) ?? id : startSet.has(id) ? opId : `mod:${g.operations[id]?.moduleId ?? id}`;
+  // Each caller has its own box, as the number on "references" counts them. A whole module as the focus is one box.
+  const nodeOf = (id: string) => (g.entryPoints[id] ? groupFor.get(id) ?? id : startSet.has(id) ? opId : id);
   const reachOf = (ids: string[]) => new Set(ids.flatMap((o) => [...(index.reach.get(o) ?? [])]));
-  const opsByModule = new Map<string, string[]>();
   for (const id of visible) {
     if (g.entryPoints[id]) {
       if (!groupFor.has(id)) nodes.push(entryNode(g.entryPoints[id], id, { compact: true }));
@@ -1161,25 +1159,12 @@ export function impactModel(g: ModuleGraph, index: CallerIndex, opId: string, op
         chipsOverride: [...chips.values()], reach: reachOf(starts).size, zoomTarget: opId,
       }));
     } else {
-      opsByModule.set(nodeOf(id), [...(opsByModule.get(nodeOf(id)) ?? []), id]);
-    }
-  }
-  for (const [nid, ops] of opsByModule) {
-    const chips = new Map<string, Chip>();
-    for (const o of ops) for (const c of chipsFor(g.operations[o])) if (c.delta) chips.set(`${c.kind}${c.target}${c.delta}`, c);
-    const reach = reachOf(ops);
-    const changed = ops.find((o) => g.operations[o].change !== 'unchanged');
-    nodes.push(
-      moduleNode(g, nid, changed ?? ops[0], {
-        compact: true,
-        ops: ops.map((o) => g.operations[o].name),
-        opIds: ops,
+      nodes.push(moduleNode(g, id, id, {
+        compact: true, ops: [g.operations[id].name], opIds: [id],
         // Only what the change did to the effects is drawn; the count is of all of them, direct or via submodules.
-        chipsOverride: [...chips.values()],
-        totalEffects: effectCount(g, ops),
-        reach: reach.size,
-      }),
-    );
+        totalEffects: effectCount(g, [id]), reach: index.reach.get(id)?.size ?? 0,
+      }));
+    }
   }
   const finalEdges = new Map<string, VEdge>();
   for (const e of edges) {

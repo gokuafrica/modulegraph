@@ -26,4 +26,9 @@ export class OrdersService {
   async placeAgain(dto: PlaceOrderDto): Promise<Order> {
     return this.place(dto);
   }
+
+  /** Checks a bundle as a whole, once its orders are placed. */
+  async checkBundle(customerId: string, amount: number): Promise<void> {
+    await this.fraud.check({ customerId, product: 'BUNDLE', amount });
+  }
 }

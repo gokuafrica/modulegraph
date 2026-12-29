@@ -272,7 +272,8 @@ Other pieces:
   returns that ran before it; the Now tab of a changed function has a mark or its code change; no changed function
   is skipped as a wrapper; the list of changes starts with those no other change reaches, leads to every other
   one, and lists all when opened; Back after a drill-in returns to where the flow was left; the summary is shown; a
-  double-click opens its box; on the demo, a function called twice shows each call's values, two
+  double-click opens its box; on the demo, a function called twice shows each call's values, "references" counts
+  the calling functions and each is a box of its own, two
   servers started together take two ports and the done button removes the review; text fits at two window widths
   with boxes selected and the menus open; the zoom stays put. With no id it uses the made-up demo in
   `agents/checks/demo` (two source states as plain files, turned into a throwaway git repo with no commits, so no
@@ -314,10 +315,11 @@ node agents/mga.mjs kinds
 - **Before a commit:** `npm test` (the type check, `npm run check`, and the page check, `npm run check:page`), and
   `git status` shows only intended files. There are no other tests. `npm run check:page -- --only <parts>` runs some
   parts of the page check, so that they can run side by side, each with its own `--port`.
-- **The demo** the page check uses is small: three entry points, six functions, three notes, one try with a throw
+- **The demo** the page check uses is small: three entry points, seven functions, three notes, one try with a throw
   its catch handles, one removed step after a throw, one changed function whose steps did not change, one new
   function that only passes the work on, a call that moved to it, a changed handler, a function called twice by
-  the same one, and one example that ends in an error. It has no request rules, columns, transaction, removed
+  the same one, a function that two functions of one class call, one of them itself called by a third of
+  that class, and one example that ends in an error. It has no request rules, columns, transaction, removed
   function, entry points that share a handler or `runsAs`; those drawings were checked on real reviews only. A case
   is added when a real review shows a problem (section 4).
 

@@ -461,7 +461,7 @@ export default function App() {
       for (const n of model.nodes) {
         if (n.type !== 'module') continue;
         n.data.reach = index.reach.get(n.data.opId as string)?.size ?? 0;
-        n.data.callers = callerBoxes(g, index, [n.data.opId as string]);
+        n.data.callers = directCallers(index, [n.data.opId as string]);
       }
       // Keep following the same request when this flow was part of it (drilling in from a caller); else its first.
       const start = model.nodes.find((n) => n.id === '__entry')?.data;
@@ -476,8 +476,8 @@ export default function App() {
       });
     } else {
       const model = impactModel(g, index, view.op, { depth: view.depth, groupThreshold: 12, expandedGroups });
-      // The same count as in a flow: the boxes that call it directly.
-      for (const n of model.nodes) if (n.type === 'module') n.data.callers = callerBoxes(g, index, (n.data.opIds as string[] | undefined) ?? [n.data.opId as string]);
+      // The same count as in a flow.
+      for (const n of model.nodes) if (n.type === 'module') n.data.callers = directCallers(index, (n.data.opIds as string[] | undefined) ?? [n.data.opId as string]);
       if (view.depth > model.maxDepth && model.maxDepth > 0) {
         setView({ ...view, depth: model.maxDepth });
         return;
@@ -811,15 +811,10 @@ function Legend() {
   );
 }
 
-/**
- * How many boxes "references" shows one level up: entry points that call these operations directly, and the modules
- * of the operations that do (callers are drawn per module).
- */
-function callerBoxes(g: ModuleGraph, index: ReturnType<typeof buildIndex>, opIds: string[]): number {
+/** How many functions and entry points call these operations directly, whichever class they are in. */
+function directCallers(index: ReturnType<typeof buildIndex>, opIds: string[]): number {
   const own = new Set(opIds);
-  const boxes = new Set<string>();
-  for (const id of opIds) for (const c of index.callers.get(id) ?? []) if (!own.has(c)) boxes.add(g.entryPoints[c] ? c : `mod:${g.operations[c]?.moduleId ?? c}`);
-  return boxes.size;
+  return new Set(opIds.flatMap((id) => [...(index.callers.get(id) ?? [])]).filter((c) => !own.has(c))).size;
 }
 
 /** Operations that (transitively) call these: the path to highlight in a flow. */

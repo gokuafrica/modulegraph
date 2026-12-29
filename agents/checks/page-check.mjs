@@ -36,7 +36,9 @@
  *
  *   8. the summary of the change is shown when the review opens;
  *   9. a double-click opens the box it was made on, in a flow and in the references view;
- *  10. on the demo only: a function that another one calls twice shows the values of each call on its own box.
+ *  10. on the demo only: a function that another one calls twice shows the values of each call on its own box;
+ *  11. on the demo only: "references" counts the calling functions, not their classes, and the references view draws
+ *      each of them as a box of its own, with an arrow only to what it calls itself.
  *
  * Uses the installed Edge or Chrome (playwright-core, no download); skips when there is none (in CI: fails). Works the same on
  * Windows, macOS and Linux. Exit code 1 when a check fails.
@@ -607,6 +609,28 @@ async function checkRepeatedCall(browser, id) {
   else ok('a function called twice shows the values of each call on its own box');
 }
 
+/**
+ * In the demo, two functions of OrdersService call FraudClient.check, and a third one calls the first of these: the
+ * count is of the two, each has its own box, and the third is one level further up, with an arrow to the first only.
+ */
+async function checkReferences(browser, id) {
+  const page = await openPage(browser, { width: 1700, height: 1000 });
+  const problems = [];
+  const direct = ['OrdersService.checkBundle to FraudClient.check', 'OrdersService.place to FraudClient.check'];
+  for (const [depth, want] of [[1, direct], [2, [...direct, 'OrdersService.placeAgain to OrdersService.place']]]) {
+    await open(page, new URLSearchParams({ g: id, v: 'impact', op: 'FraudClient.check', d: String(depth) }).toString());
+    const count = /references ⤴ \((\d+)\)/.exec(await page.locator('.react-flow__node[data-id="FraudClient.check"]').textContent())?.[1];
+    if (count !== '2') problems.push(`two functions of one class call it, "references" says ${count ?? 'nothing'}`);
+    const arrows = await page.locator('.react-flow__edge').evaluateAll((els) => els.map((e) => (e.getAttribute('aria-label') ?? '').replace('Edge from ', '')));
+    // The entry points that call these functions are drawn too; only the arrows between functions matter here.
+    const got = arrows.filter((a) => /^(OrdersService|mod:)/.test(a)).sort();
+    if (got.join(' | ') !== want.join(' | ')) problems.push(`${depth} level(s) up, the arrows between functions are ${got.join(' | ') || 'missing'} instead of ${want.join(' | ')}`);
+  }
+  await page.close();
+  if (problems.length) fail(`references: ${[...new Set(problems)].join('; ')}`);
+  else ok('"references" counts the calling functions, and each has its own box, with an arrow only to what it calls');
+}
+
 /** The list of changes: what it starts with, and what it lists when opened. */
 async function checkChanges(browser, g, id) {
   const all = g.review.changes.map((c) => c.root);
@@ -712,6 +736,7 @@ try {
         await checkSummary(browser, graph, id);
         await checkDoubleClick(browser, views, graph, id);
         if (demo) await checkRepeatedCall(browser, id);
+        if (demo) await checkReferences(browser, id);
       }
       if (demo && parts.includes('server')) await checkDone(browser, id, home, child);
     } catch (err) {

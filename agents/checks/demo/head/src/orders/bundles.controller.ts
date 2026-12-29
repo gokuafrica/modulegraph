@@ -11,6 +11,7 @@ export class BundlesController {
   async create(@Body() dto: PlaceOrderDto): Promise<Order[]> {
     const book = await this.orders.place(dto);
     const bookmark = await this.orders.place({ customerId: dto.customerId, product: 'BOOKMARK', amount: 2 });
+    await this.orders.checkBundle(dto.customerId, dto.amount + 2);
     return [book, bookmark];
   }
 }

@@ -22,4 +22,9 @@ export class OrdersService {
     await this.fraud.check(dto);
     return this.orders.save({ customerId: dto.customerId, product: dto.product, amount: dto.amount });
   }
+
+  /** Checks a bundle as a whole, once its orders are placed. */
+  async checkBundle(customerId: string, amount: number): Promise<void> {
+    await this.fraud.check({ customerId, product: 'BUNDLE', amount });
+  }
 }
